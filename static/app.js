@@ -521,7 +521,9 @@ function computeGeo() {
     : 92;
   /* столешница: по ширине — до четырёх пар в ряд (за ход на стол ложится
      не больше карт, чем было в руке защищающегося), по высоте — один ряд пар */
-  const zoneW = Math.min(Math.round(W * 0.86), Math.round(GEO.cw * 6.2));
+  /* стол шире, чем раньше: пять-шесть пар должны стоять в один ряд теми же
+     картами, что и в руке (карты стола не мельчают при росте числа карт) */
+  const zoneW = Math.min(Math.round(W * 0.90), Math.round(GEO.cw * 8));
   const zoneH = Math.max(GEO.ch, Math.min(Math.round(GEO.ch * 1.32), GEO.ringH - GEO.seatH * 2 - 14));
   GEO.zone = { x: Math.round((W - zoneW) / 2), y: Math.round(GEO.ringH / 2 - zoneH / 2), w: zoneW, h: zoneH };
   GEO.seatW = GEO.touch
@@ -561,23 +563,15 @@ function tablePlace(n) {
   let pw = GEO.cw, ph = GEO.ch;
   const pairH = (h) => h + Math.round(h * 0.16);
 
-  /* сколько пар влезает в ряд; если не все — второй ряд должен поместиться
-     по высоте целиком, иначе карты стола пропорционально уменьшаются.
-     Раньше ряды налезали друг на друга: новые пары рисовались поверх старых. */
-  let perRow = Math.max(1, Math.floor((z.w + gapX) / (pw + gapX)));
-  let rows = Math.max(1, Math.ceil(n / perRow));
-  if (rows > 1) {
-    const need = rows * pairH(ph) + (rows - 1) * gapY;
-    if (need > z.h) {
-      const k = Math.max(0.6, (z.h - (rows - 1) * gapY) / (rows * pairH(ph)));
-      pw = Math.round(pw * k);
-      ph = Math.round(ph * k);
-      perRow = Math.max(1, Math.floor((z.w + gapX) / (pw + gapX)));
-      rows = Math.max(1, Math.ceil(n / perRow));
-    }
-  }
-
-  const rowStep = pairH(ph) + gapY;
+  /* Карты стола всегда того же размера, что и в руке: при нехватке ширины
+     помещается меньше пар в ряд, а ряды при нехватке высоты сдвигаются
+     внахлёст (как на настоящем столе), но карты не уменьшаются. */
+  const perRow = Math.max(1, Math.floor((z.w + gapX) / (pw + gapX)));
+  const rows = Math.max(1, Math.ceil(n / perRow));
+  const stepFull = pairH(ph) + gapY;
+  const rowStep = rows > 1
+    ? Math.round(Math.min(stepFull, Math.max(pairH(ph) * 0.55, (z.h - pairH(ph)) / (rows - 1))))
+    : stepFull;
   const totalH = pairH(ph) + rowStep * (rows - 1);
   const y0 = Math.round(z.y + Math.max(0, (z.h - totalH) / 2));
   const pos = [];
