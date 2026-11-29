@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   version="1.0"
+   width="71"
+   height="96"
+   viewBox="0 0 71 96"
+   id="svg2"
+   style="display:inline"
+   sodipodi:docname="tmp77h5r5hu.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1.0"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1" />
+  <defs
+     id="defs59" />
+  <g
+     id="layer1"
+     style="display:inline"
+     transform="translate(-648,-288)">
+    <g
+       id="5_diamond">
+      <rect
+         width="70"
+         height="95"
+         ry="3"
+         x="648.5"
+         y="288.5"
+         id="use4066"
+         style="fill:#ffffff;fill-opacity:1;stroke:#000000;stroke-opacity:1"
+         rx="3" />
+      <path
+         d="m 664.5,305.5 6,-8 6,8 -6,8 z"
+         id="use3332"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 690.5,305.5 6,-8 6,8 -6,8 z"
+         id="use3334"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 677.5,335.5 6,-8 6,8 -6,8 z"
+         id="use3336"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 664.5,366.5 6,-8 6,8 -6,8 z"
+         id="use3338"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 690.5,366.5 6,-8 6,8 -6,8 z"
+         id="use3340"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 652,311.5 3.5,-4.5 3.5,4.5 -3.5,4.5 z"
+         id="use3400"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:0.572822" />
+      <path
+         d="m 707.93779,360.5 3.5,-4.5 3.5,4.5 -3.5,4.5 z"
+         id="use3402"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:0.572822" />
+      <path
+         d="m 652,292 v 6 h 3.40625 c 0.88763,0 1.59375,0.7061 1.59375,1.59375 v 1.3125 c 0,0.88766 -0.7061,1.59375 -1.59375,1.59375 h -0.3125 c -0.88763,0 -1.59375,-0.7061 -1.59375,-1.59375 V 300 H 652 v 1.25 c 0,1.52278 1.2272,2.75 2.75,2.75 h 1 c 1.52278,0 2.75,-1.22723 2.75,-2.75 v -2 c 0,-1.52278 -1.2272,-2.75 -2.75,-2.75 h -2.25 v -3 h 5 V 292 Z"
+         id="use3778"
+         style="display:inline;fill:#ff0000;fill-opacity:1;stroke:none" />
+      <path
+         d="m 715,380 v -6 h -3.40625 C 710.70612,374 710,373.2939 710,372.40625 v -1.3125 c 0,-0.88766 0.7061,-1.59375 1.59375,-1.59375 h 0.3125 c 0.88763,0 1.59375,0.7061 1.59375,1.59375 V 372 h 1.5 v -1.25 c 0,-1.52278 -1.2272,-2.75 -2.75,-2.75 h -1 c -1.52278,0 -2.75,1.22723 -2.75,2.75 v 2 c 0,1.52278 1.2272,2.75 2.75,2.75 h 2.25 v 3 h -5 v 1.5 z"
+         id="use4180"
+         style="display:inline;fill:#ff0000;fill-opacity:1;stroke:none" />
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,365 @@
+"""Автопрогон партий бот-против-бота для проверки движка.
+
+Проверяет инварианты правил:
+* партия всегда завершается (нет зависаний);
+* контрольная сумма каждого кона равна 120 x число колод;
+* сумма очков очков всех игроков после партии даёт нулевую сумму балансов
+  и нулевую сумму денежных расчётов.
+"""
+from __future__ import annotations
+
+import sys
+
+from server.cards import beats
+from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS
+from server.ai import bot_choose
+
+
+def _card(sid: str) -> dict:
+    """Карта по сокращению вида '10d' — достоинство + масть."""
+    return {"suit": sid[-1], "rank": sid[:-1], "id": f"0-{sid[-1]}{sid[:-1]}"}
+
+
+# пары «заход / отбой» для проверки правил сопоставления (козырь — бубны)
+BEAT_CASES = [
+    ("10s", "10d", True),   # некозырный заход бьётся любым козырем, даже равной десяткой
+    ("10s", "Jd", True),
+    ("10s", "Ad", True),
+    ("10s", "10s", False),  # одинаковые карты из разных колод не бьют друг друга
+    ("10d", "10d", False),
+    ("10s", "As", True),
+    ("10s", "Js", False),   # валет младше десятки
+    ("10s", "Ks", False),   # король младше десятки
+    ("Ks", "10s", True),    # десятка бьёт короля
+    ("As", "10s", False),
+    ("Jd", "10d", True),
+    ("10d", "Jd", False),
+    ("6s", "6h", False),    # другая масть и не козырь — не бьёт
+    ("10d", "10s", False),  # козырь некозырем не отбить
+]
+
+
+def check_beats() -> int:
+    for atk, dfn, expected in BEAT_CASES:
+        got = beats(_card(atk), _card(dfn), "d")
+        if got != expected:
+            raise AssertionError(f"beats({atk}, {dfn}) = {got}, ожидали {expected}")
+    return len(BEAT_CASES)
+
+
+def check_throw_priority() -> None:
+    """Право подкидывать переходит к другому игроку только по «пасу».
+
+    Жалоба игроков: человек заходит одной картой, защитник её бьёт — и карты
+    подкидывает уже следующий по кругу бот, хотя человек «пас» не говорил.
+    По правилам (V) подкидывание идёт по кругу и первым подкидывает сделавший
+    заход; ход переходит дальше только тогда, когда игрок сказал «пас».
+    """
+    from server.cards import build_deck
+    from server.engine import PHASE_ATTACK, PHASE_DEFEND, PHASE_THROW
+
+    deck = build_deck(36, 1)
+    by = {(c["suit"], c["rank"]): c for c in deck}
+    find = lambda s, r: dict(by[(s, r)])
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Защитник", "is_bot": True},
+         {"id": "2", "name": "Бот 2", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=11)
+    g.trump = "c"
+    g.trump_card = find("c", "7")
+    g.attacker, g.defender = 0, 1
+    g.phase = PHASE_ATTACK
+    g.table = []
+    g.hands = [
+        [find("s", "6"), find("h", "6"), find("d", "9")],
+        [find("s", "7"), find("h", "8"), find("d", "8")],
+        [find("d", "6"), find("s", "8")],
+    ]
+    g.in_kon = [True, True, True]
+    g.bity = [[], [], []]
+    g.scores = [0, 0, 0]
+    g.limit = len(g.hands[1])
+    g.throws_started = False
+    g.throw_order = []
+    g.throw_pos = 0
+    g.pass_count = 0
+
+    first_atk = g.hands[0][0]["id"]
+    first_dfn = g.hands[1][0]["id"]
+    second_atk = g.hands[0][1]["id"]
+    second_dfn = g.hands[1][1]["id"]
+    third_atk = g.hands[2][0]["id"]
+    third_dfn = g.hands[1][2]["id"]
+
+    # человек заходит, защитник бьёт: право подкидывать остаётся у человека
+    g.apply(0, {"type": "attack", "cards": [first_atk]})
+    g.apply(1, {"type": "defend", "attack": first_atk, "card": first_dfn})
+    assert g.phase == PHASE_THROW and g.current == 0, (
+        f"после отбоя подкидывает не заходивший: phase={g.phase} current={g.current}")
+
+    # и после второй отбитой карты — тоже у человека
+    g.apply(0, {"type": "throw", "cards": [second_atk]})
+    g.apply(1, {"type": "defend", "attack": second_atk, "card": second_dfn})
+    assert g.phase == PHASE_THROW and g.current == 0, (
+        f"после второй отбитой подкидывает не заходивший: current={g.current}")
+
+    # человек сказал «пас» — только теперь ход переходит следующему по кругу
+    g.apply(0, {"type": "pass"})
+    assert g.current == 2, "после паса ход не перешёл к следующему"
+
+    # бот подкинул, защитник отбил: право подкидывать остаётся у этого бота,
+    # пока он сам не скажет «пас»
+    g.apply(2, {"type": "throw", "cards": [third_atk]})
+    assert g.phase == PHASE_DEFEND and g.current == 1, "подкинутая карта не ушла защитнику"
+    g.apply(1, {"type": "defend", "attack": third_atk, "card": third_dfn})
+    assert g.current == 2, "у подкинувшего отобрали право подкидывать без «паса»"
+
+    # сервер обязан сообщать, кто выложил карту атаки: от этого зависит, из
+    # чьего места карта полетит в интерфейсе (жалоба m03976 — подкинутую ботом
+    # карту показывало как ход главного игрока)
+    slots = g.view(0)["table"]
+    assert [s["by"] for s in slots] == [0, 0, 2], (
+        f"автор карт атаки передан неверно: {[s['by'] for s in slots]}")
+
+    g.apply(2, {"type": "pass"})
+    assert g.current == 0, "после паса бота круг не вернулся к заходившему"
+
+
+def check_mixed_throw() -> None:
+    """Регрессия m03723: подкидывать можно карты разных достоинств.
+
+    На столе валет и семёрка бубей, в руке семёрка и валет пик — обе карты
+    подкидываются одним ходом: правило «одно достоинство» относится только
+    к заходу (V.5 кодекса).
+    """
+    from server.cards import build_deck
+    from server.engine import PHASE_ATTACK, PHASE_DEFEND, PHASE_THROW
+
+    deck = build_deck(36, 1)
+    by = {(c["suit"], c["rank"]): c for c in deck}
+    find = lambda s, r: dict(by[(s, r)])
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Защитник", "is_bot": True},
+         {"id": "2", "name": "Бот 2", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=12)
+    g.trump = "c"
+    g.trump_card = find("c", "7")
+    g.attacker, g.defender = 0, 1
+    g.phase = PHASE_ATTACK
+    g.hands = [
+        [find("d", "7"), find("s", "7"), find("s", "J"), find("h", "9")],
+        [find("d", "J"), find("c", "9"), find("c", "10"), find("d", "6")],
+        [find("c", "6"), find("c", "8")],
+    ]
+    g.in_kon = [True, True, True]
+    g.bity = [[], [], []]
+    g.scores = [0, 0, 0]
+    g.limit = len(g.hands[1])
+    g.throws_started = False
+    g.throw_order = []
+    g.throw_pos = 0
+    g.pass_count = 0
+
+    d7, s7, sj, h9 = (c["id"] for c in g.hands[0])
+    dj, c9, c10 = g.hands[1][0]["id"], g.hands[1][1]["id"], g.hands[1][2]["id"]
+
+    # заход семёркой бубей, защитник кроет валетом бубей — на столе 7 и J
+    g.apply(0, {"type": "attack", "cards": [d7]})
+    g.apply(1, {"type": "defend", "attack": d7, "card": dj})
+    assert g.phase == PHASE_THROW and g.current == 0, "право подкидывать потеряно"
+    assert "J" in g.table_ranks() and "7" in g.table_ranks(), g.table_ranks()
+
+    # ключевой случай жалобы: на столе J♦ и 7♦, в руке 7♠ и J♠ — обе сразу
+    ranks = g.legal(0)["throw"]["ranks"]
+    assert s7 in ranks.get("7", []) and sj in ranks.get("J", []), ranks
+    g.apply(0, {"type": "throw", "cards": [s7, sj]})
+    assert g.phase == PHASE_DEFEND and g.current == 1, "подкинутые карты не ушли защитнику"
+    assert len(g.table) == 3, len(g.table)
+    g.apply(1, {"type": "defend", "attack": s7, "card": c9})
+    g.apply(1, {"type": "defend", "attack": sj, "card": c10})
+    assert [c["id"] for c in g.hands[0]] == [h9], "обе подкинутые карты должны уйти из руки"
+
+    # карта, достоинства которой на столе нет, по-прежнему запрещена
+    g2 = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Защитник", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=13)
+    g2.trump = "c"
+    g2.trump_card = find("c", "7")
+    g2.attacker, g2.defender = 0, 1
+    g2.phase = PHASE_ATTACK
+    g2.hands = [[find("d", "J"), find("h", "9")], [find("d", "Q"), find("d", "9")]]
+    g2.in_kon = [True, True]
+    g2.bity = [[], []]
+    g2.scores = [0, 0]
+    g2.limit = 2
+    g2.throws_started = False
+    g2.throw_order = []
+    g2.throw_pos = 0
+    g2.pass_count = 0
+    jd2, h9, dq2 = g2.hands[0][0]["id"], g2.hands[0][1]["id"], g2.hands[1][0]["id"]
+    g2.apply(0, {"type": "attack", "cards": [jd2]})
+    g2.apply(1, {"type": "defend", "attack": jd2, "card": dq2})
+    try:
+        g2.apply(0, {"type": "throw", "cards": [h9]})
+    except GameError:
+        pass
+    else:
+        raise AssertionError("подкинули девятку, которой нет на столе")
+
+
+def check_break() -> None:
+    """Между конами — пауза: новый кон только после подтверждения (или таймаута)."""
+    from server.cards import build_deck
+    from server.engine import PHASE_ATTACK, PHASE_BREAK
+
+    deck = build_deck(36, 1)
+    by = {(c["suit"], c["rank"]): c for c in deck}
+    find = lambda s, r: dict(by[(s, r)])
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Бот", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=3, multiplier=2, price=1.0,
+        seed=21, break_seconds=5.0)
+    g.trump = find("c", "7")
+    g.attacker, g.defender = 0, 1
+    g.phase = PHASE_ATTACK
+    rounds_before = g.round_no
+    g._finish_round(durak=0)
+    assert g.phase == PHASE_BREAK, f"после кона нет паузы: {g.phase}"
+    assert g.ready == {1}, f"бот должен подтверждать сразу: {g.ready}"
+    assert g.round_no == rounds_before + 1, "номер кона не сдвинулся"
+    assert 0 < g.break_left() <= 5.0, g.break_left()
+    assert g.view(0)["phase"] == PHASE_BREAK
+    assert g.view(0)["round_no"] == rounds_before, "в паузе показывается уже следующий кон"
+    assert g.legal(0)["ready"]["can_ready"] is True
+    assert g.legal(0)["ready"]["waiting"] == ["Человек"]
+    try:
+        g.apply(0, {"type": "attack", "cards": []})
+    except GameError:
+        pass
+    else:
+        raise AssertionError("в паузе приняли ход")
+    g.apply(0, {"type": "ready"})
+    assert g.phase != PHASE_BREAK, "после подтверждения кон не начался"
+    assert g.ready == set(), "готовность не сброшена"
+
+    # вышло время паузы — кон начинается сам
+    g._finish_round(durak=None)
+    assert g.phase == PHASE_BREAK
+    g.break_started -= 6.0
+    assert g.break_left() == 0.0
+    g.start_pending_round()
+    assert g.phase != PHASE_BREAK, "по таймауту кон не начался"
+
+
+def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
+    players = [{"id": f"p{i}", "name": f"Игрок{i+1}", "is_bot": True} for i in range(n)]
+    game = DurakGame(
+        players,
+        deck_size=deck_size,
+        num_decks=num_decks,
+        num_rounds=num_rounds,
+        multiplier=multiplier,
+        price=1.0,
+        seed=seed,
+    )
+    steps = 0
+    while not game.finished:
+        steps += 1
+        if steps > 200000:
+            raise AssertionError(f"возможен цикл: seed={seed} n={n} steps={steps}")
+        p = game.current
+        if p is None:
+            raise AssertionError("нет текущего игрока, но игра не завершена")
+        action = bot_choose(game, p)
+        if action is None:
+            raise AssertionError(f"бот не нашёл хода: phase={game.phase} p={p}")
+        game.apply(p, action)
+    # инварианты
+    expected = DECK_TOTAL_POINTS * num_decks
+    for rr in game.round_results:
+        assert rr["control"] == expected, f"контроль {rr['control']} != {expected}"
+    assert abs(sum(game.balances)) < 1e-6, f"сумма балансов {sum(game.balances)}"
+    assert abs(sum(game.money)) < 1e-6, f"сумма денег {sum(game.money)}"
+    return game, steps
+
+
+def check_durak_hand() -> None:
+    """Итоги кона несут карты Дурака: за них начислен штраф, их видно в окне итогов."""
+    from server.cards import build_deck, card_points
+    from server.engine import PHASE_BREAK
+
+    deck = build_deck(36, 1)
+    by = {(c["suit"], c["rank"]): c for c in deck}
+    find = lambda s, r: dict(by[(s, r)])
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Бот", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=3, multiplier=3, price=1.0,
+        seed=33, break_seconds=60.0)
+    g.trump = find("c", "7")
+    g.hands = [[find("c", "6"), find("d", "K")], [find("h", "10"), find("s", "A"), find("s", "9")]]
+    g.bity = [[find("s", "Q")], [find("h", "8")]]
+    g._finish_round(durak=1)
+    rec = g.round_results[-1]
+    assert [c["id"] for c in rec["durak_hand"]] == [c["id"] for c in g.hands[1]], rec["durak_hand"]
+    hand_pts = sum(card_points(c) for c in g.hands[1])       # 10 + 11 + 0 = 21
+    assert rec["durak_hand_points"] == hand_pts == 21, rec["durak_hand_points"]
+    assert rec["delta"] == [3, -hand_pts * 3], rec["delta"]   # бита бота — пустая восьмёрка
+    assert g.phase == PHASE_BREAK
+    # у кона без Дурака карт нет
+    g2 = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Бот", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=3, multiplier=2, price=1.0, seed=34)
+    g2.trump = find("c", "7")
+    g2.hands = [[], []]
+    g2.bity = [[find("s", "Q")], []]
+    g2._finish_round(durak=None)
+    assert g2.round_results[-1]["durak_hand"] == []
+    assert g2.round_results[-1]["durak_hand_points"] == 0
+
+
+def main() -> int:
+    print(f"правила сопоставления: {check_beats()} случаев ok")
+    check_throw_priority()
+    print("приоритет подкидывания у заходившего: ok")
+    check_mixed_throw()
+    print("подкидывание карт разных достоинств: ok")
+    check_break()
+    print("пауза между конами и подтверждение: ok")
+    check_durak_hand()
+    print("карты Дурака в итогах кона: ok")
+    configs = [
+        (2, 36, 1, 5, 2),
+        (2, 52, 1, 5, 1),
+        (3, 36, 1, 6, 3),
+        (3, 52, 1, 4, 2),
+        (4, 36, 1, 10, 2),
+        (4, 52, 1, 8, 2),
+        (5, 36, 1, 6, 2),
+        (6, 36, 1, 6, 2),
+        (4, 36, 2, 4, 1),
+        (3, 52, 2, 3, 2),
+    ]
+    total = 0
+    total_steps = 0
+    for (n, ds, nd, nr, mult) in configs:
+        per = 200 if n <= 3 else 100
+        for s in range(per):
+            _, steps = play_game(n, ds, nd, nr, mult, seed=s * 7 + n)
+            total += 1
+            total_steps += steps
+    print(f"OK: {total} партий сыграно, в среднем {total_steps/total:.0f} действий на партию")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   version="1.0"
+   width="71"
+   height="96"
+   viewBox="0 0 71 96"
+   id="svg2"
+   style="display:inline"
+   sodipodi:docname="tmp77h5r5hu.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1.0"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1" />
+  <defs
+     id="defs59" />
+  <g
+     id="layer1"
+     style="display:inline"
+     transform="translate(-144,-288)">
+    <g
+       id="queen_diamond">
+      <rect
+         width="70"
+         height="95"
+         ry="3"
+         x="144.5"
+         y="288.5"
+         id="use4010"
+         style="fill:#ffffff;fill-opacity:1;stroke:#000000;stroke-opacity:1"
+         rx="3" />
+      <image
+         xlink:href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAC8AAABKBAMAAADZMBB2AAAAAXNSR0IArs4c6QAAABVQTFRFAIAAAAAAgICA/////wAA//8A/wD/LX70dgAAAAlwSFlzAAALEwAACxMBAJqcGAAAAAd0SU1FB9kFAw8PBd8eaKQAAAK6SURBVDjLbZXhbeswDIQ7wiMoDkIoCwhWBxBQ7b9Kv6PxEjupfiSxzkceyZPyZX+vf18em9VGd7fVnwsg917RRrK2vwHFSLe4AT2K0T3zEusE9mpuvduFcgK2Jvs9xzuwbXRzs/GKVcApytLmG0AKImXP+UpScknhXsC4A6TI/ARiLVI42T8YNj31kPOVXcmNspsY0e5ATnbpVQ+7A2rgNl7Y3q4A6omyGc6m+AvQBs9plMlnAbABiEs7CGTKL8C2CVANGnK9acF3ENMBQpEKsxqVRt0xA2GztsAcFQQMzwUQRanFt+InbQJY0K0wyV6SZIscYSOks0LlWgyfJ8ml2o0aQRlK6NINMKKhvMxAIClhX3JJchhlY55lAwBRKQZJmjoipwK4ChfD8IgdoxjbjhDPvVTx3oO07ATAoh+W6i6NG8cRPmS8Y1Q2l1x6IgZApQsFsmI4Ef4z2lhnScWIVjlY83sshEEphi0YbbL2T9gjzjNoRclo+0dQ+FEUgKKM9T1HvWOPohDqfOTolFwxohieolB9yaXyR6oNZVFZah3jyVASMaCoETB25UhxT7mmSY1yI9JV/SqAAUkYDJbZQ+mkSja3XMP2mc05vK266/LNKmdihFiEGmJ4l3loXj9L0tlTKE0fiy7cZVVtSogYSxarw3E6FXdJlXbKOfk0qodUYVCG1jFwubqcCkXdLd/zW1vCRCm5uIMDFYouuYXNOs4UDkP7VtdZZlMd52EkFDHUEQmbXkBdF6sOB9NCACf/AjQA2HzoqrgCjJSradRVcQOmauG64aq4M+aoHxAI9wR09egq7dTA2fM3gBzJyPcHg4vO5es70ApIjuq+JC+9VJ05dcncAG5wTUnGuwLEktxUindA15krxR3QqPh3UYo7oAnjl1lXwR1YskIx7kDqiJ2MfZ7aP/8gfwGUgxGUD3s5OAAAAABJRU5ErkJggg=="
+         x="156"
+         y="299"
+         width="47"
+         height="74"
+         id="image3028"
+         style="display:inline" />
+      <path
+         d="m 188.5,308.5 6,-8 6,8 -6,8 z"
+         id="use3246"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 158.5,363.5 6,-8 6,8 -6,8 z"
+         id="use3248"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none" />
+      <path
+         d="m 147,311.49237 3.5,-4.5 3.5,4.5 -3.5,4.5 z"
+         id="use3372"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:0.572822" />
+      <path
+         d="m 204.99999,360.5 3.5,-4.5 3.5,4.5 -3.5,4.5 z"
+         id="use3374"
+         style="font-size:6px;fill:#ff0000;fill-opacity:1;fill-rule:evenodd;stroke:none;stroke-width:0.572822" />
+      <path
+         d="m 150,292 c -1.662,0 -3,1.338 -3,3 v 6 c 0,1.662 1.338,3 3,3 h 0.59375 c 0.34821,0.93737 1.55869,2 2.40625,2 h 1 v -1.5 h -0.5 c -0.46814,0 -0.91099,-0.44001 -0.96875,-0.90625 C 153.41334,303.07252 154,302.1029 154,301 v -6 c 0,-1.662 -1.338,-3 -3,-3 z m 0.5,1.5 c 1.108,0 2,0.892 2,2 v 5 c 0,1.108 -0.892,2 -2,2 -1.108,0 -2,-0.892 -2,-2 v -5 c 0,-1.108 0.892,-2 2,-2 z"
+         id="use3780"
+         style="display:inline;fill:#ff0000;fill-opacity:1;stroke:none" />
+      <path
+         d="m 209,380 c 1.662,0 3,-1.338 3,-3 v -6 c 0,-1.662 -1.338,-3 -3,-3 h -0.59375 c -0.34821,-0.93737 -1.55869,-2 -2.40625,-2 h -1 v 1.5 h 0.5 c 0.46814,0 0.91099,0.44001 0.96875,0.90625 C 205.58666,368.92748 205,369.8971 205,371 v 6 c 0,1.662 1.338,3 3,3 z m -0.5,-1.5 c -1.108,0 -2,-0.892 -2,-2 v -5 c 0,-1.108 0.892,-2 2,-2 1.108,0 2,0.892 2,2 v 5 c 0,1.108 -0.892,2 -2,2 z"
+         id="use4182"
+         style="display:inline;fill:#ff0000;fill-opacity:1;stroke:none" />
+    </g>
+  </g>
+</svg>

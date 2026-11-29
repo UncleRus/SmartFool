@@ -1,0 +1,651 @@
+"""Игровой движок «Умного дурака»: партия из нескольких конов, ход с подкидыванием.
+
+Движок реализует полный свод правил из static/docs/RULES.pdf (RULES.md):
+раздачу, козырь, заход/защиту/подкидывание/пас/забор, добор, выход игроков,
+окончание кона, подсчёт очков с контрольной суммой и денежный расчёт партии.
+
+Движок не зависит от сети: он лишь принимает валидированные действия и
+возвращает состояние.  Боты (см. ai.py) работают через тот же интерфейс.
+"""
+from __future__ import annotations
+
+import math
+import random
+import time
+
+from .cards import (
+    build_deck,
+    beats as card_beats,
+    card_points,
+    rank_strength,
+    SUIT_NAME_RU,
+    SUIT_SYMBOL,
+    rank_label,
+)
+from .cards import RANK_ORDER
+
+PHASE_ATTACK = "attack"   # заход
+PHASE_DEFEND = "defend"   # защита
+PHASE_THROW = "throw"     # подкидывание
+PHASE_BREAK = "break"     # кон окончен: ждём подтверждения следующего
+PHASE_OVER = "over"       # кон/партия завершены
+
+BREAK_SECONDS = 60.0      # сколько ждём подтверждения следующего кона
+
+DECK_TOTAL_POINTS = 120   # очков в одной колоде по номиналам
+
+
+class GameError(Exception):
+    """Нарушение правил или недопустимое действие."""
+
+
+def card_str(card: dict) -> str:
+    return f"{rank_label(card['rank'])}{SUIT_SYMBOL[card['suit']]}"
+
+
+class DurakGame:
+    def __init__(
+        self,
+        players: list[dict],
+        deck_size: int = 36,
+        num_decks: int = 1,
+        num_rounds: int = 10,
+        multiplier: int = 5,
+        price: float = 1.0,
+        seed: int | None = None,
+        break_seconds: float = BREAK_SECONDS,
+    ) -> None:
+        self.n = len(players)
+        if self.n < 2:
+            raise GameError("Нужно минимум 2 игрока")
+        self.players = [{"id": p["id"], "name": p["name"], "is_bot": bool(p.get("is_bot"))} for p in players]
+        # Параметры партии проверяем и здесь: движок не должен принимать
+        # заведомо неверные значения даже в обход веб-слоя.
+        if deck_size not in (36, 52):
+            raise GameError("Колода бывает 36 или 52 карты")
+        self.deck_size = int(deck_size)
+        try:
+            self.num_decks = int(num_decks)
+            self.num_rounds = int(num_rounds)
+            self.multiplier = int(multiplier)
+            self.price = float(price)
+        except (TypeError, ValueError, OverflowError):
+            raise GameError("Недопустимые числовые настройки партии")
+        if self.num_decks < 1:
+            raise GameError("Число колод должно быть не меньше 1")
+        total_cards = self.deck_size * self.num_decks
+        if total_cards < 6 * self.n:
+            raise GameError("Колод(ы) не хватает, чтобы раздать по 6 карт")
+        if self.num_rounds < 1:
+            raise GameError("Число конов должно быть не меньше 1")
+        if self.multiplier < 1:
+            raise GameError("Множитель штрафа Дурака не может быть меньше 1")
+        if not math.isfinite(self.price) or self.price <= 0:
+            raise GameError("Цена очка должна быть положительным конечным числом")
+        try:
+            self.break_seconds = float(break_seconds)
+        except (TypeError, ValueError, OverflowError):
+            raise GameError("Недопустимая пауза между конами")
+        if not math.isfinite(self.break_seconds) or not 0 < self.break_seconds <= 600:
+            raise GameError("Пауза между конами должна быть от 1 до 600 секунд")
+        self.rng = random.Random(seed)
+
+        self.scores = [0] * self.n
+        self.leader = 0          # ведущий таблицу
+        self.dealer = self.leader
+        self.prev_durak: int | None = None
+        self.round_no = 1
+        self.round_results: list[dict] = []
+        self.ready: set[int] = set()      # кто подтвердил следующий кон
+        self.break_started = 0.0
+        self.finished = False
+        self.balances: list[float] = []
+        self.money: list[float] = []
+        self.log: list[str] = []
+
+        self._start_round()
+
+    # ------------------------------------------------------------------ #
+    # порядок мест / помощники
+    # ------------------------------------------------------------------ #
+    def _cw(self, start: int) -> list[int]:
+        return [(start + k) % self.n for k in range(self.n)]
+
+    def _next_can_act(self, start: int, include_start: bool = False) -> int | None:
+        rng = self._cw(start) if include_start else self._cw(start)[1:]
+        for p in rng:
+            if self.in_kon[p] and self.hands[p]:
+                return p
+        return None
+
+    def _log(self, msg: str) -> None:
+        self.log.append(msg)
+        if len(self.log) > 200:
+            del self.log[: len(self.log) - 200]
+
+    def name(self, p: int) -> str:
+        return self.players[p]["name"]
+
+    def _hand_ids(self, p: int) -> list[str]:
+        return [c["id"] for c in self.hands[p]]
+
+    def _card(self, p: int, cid: str) -> dict:
+        for c in self.hands[p]:
+            if c["id"] == cid:
+                return c
+        raise GameError("Такой карты нет на руке")
+
+    def _pull(self, p: int, cid: str) -> dict:
+        for i, c in enumerate(self.hands[p]):
+            if c["id"] == cid:
+                return self.hands[p].pop(i)
+        raise GameError("Такой карты нет на руке")
+
+    @property
+    def current(self) -> int | None:
+        if self.finished or self.phase == PHASE_OVER:
+            return None
+        if self.phase == PHASE_ATTACK:
+            return self.attacker
+        if self.phase == PHASE_DEFEND:
+            return self.defender
+        if self.phase == PHASE_THROW:
+            if not self.throw_order:
+                return None
+            return self.throw_order[self.throw_pos]
+        return None
+
+    def table_ranks(self) -> set[str]:
+        ranks: set[str] = set()
+        for slot in self.table:
+            ranks.add(slot["attack"]["rank"])
+            if slot["defense"]:
+                ranks.add(slot["defense"]["rank"])
+        return ranks
+
+    def uncovered(self) -> list[dict]:
+        return [slot["attack"] for slot in self.table if slot["defense"] is None]
+
+    def _position_signature(self) -> tuple:
+        """Полное состояние, определяющее дальнейшую игру (для детекта цикла)."""
+        return (
+            tuple(self.in_kon),
+            self.attacker,
+            self.defender,
+            self.trump,
+            tuple(c["id"] for c in self.deck),
+            tuple(tuple(sorted(c["id"] for c in h)) for h in self.hands),
+        )
+
+    # ------------------------------------------------------------------ #
+    # начало кона
+    # ------------------------------------------------------------------ #
+    def _start_round(self) -> None:
+        self.deck = build_deck(self.deck_size, self.num_decks)
+        self.rng.shuffle(self.deck)
+        self.ready = set()
+        self.break_started = 0.0
+        self.hands: list[list[dict]] = [[] for _ in range(self.n)]
+        self.bity: list[list[dict]] = [[] for _ in range(self.n)]
+        self.table: list[dict] = []
+        self.in_kon = [True] * self.n
+        self.log = []
+        # защита от тупиковых конов: если стартовая позиция хода повторяется
+        # (или ходов слишком много), кон объявляется ничьей, иначе партия
+        # может зависнуть навсегда в эндшпиле из взаимно неотбиваемых карт.
+        self._pos_seen: set = set()
+        self.turn_count = 0
+
+        # раздача по кругу, начиная слева от сдатчика
+        order = self._cw((self.dealer + 1) % self.n)
+        last_card = None
+        last_owner = None
+        for _ in range(6):
+            for p in order:
+                if self.deck:
+                    c = self.deck.pop(0)
+                    self.hands[p].append(c)
+                    last_card = c
+                    last_owner = p
+
+        # козырь
+        if self.deck:
+            tc = self.deck.pop(0)
+            self.trump_card = tc
+            self.trump = tc["suit"]
+            self.trump_owner = None
+            self.deck.append(tc)  # кладётся под колоду, добирается последней
+        else:
+            self.trump_card = last_card
+            self.trump = last_card["suit"]
+            self.trump_owner = last_owner  # карта видна, известно у кого
+
+        # первый ход
+        if self.round_no == 1:
+            self.attacker = self._first_attacker_round1()
+        else:
+            self.attacker = self._next_can_act(self.dealer, include_start=False)
+        self.defender = self._next_can_act(self.attacker, include_start=False)
+        self.limit = len(self.hands[self.defender])
+        self.phase = PHASE_ATTACK
+        self.throws_started = False
+        self.throw_order = []
+        self.throw_pos = 0
+        self.pass_count = 0
+        self.last_thrower = None
+        self._log(
+            f"Кон {self.round_no}. Козырь: {SUIT_SYMBOL[self.trump]} {SUIT_NAME_RU[self.trump]}. "
+            f"Сдаёт: {self.name(self.dealer)}. Заходит: {self.name(self.attacker)}."
+        )
+
+    def _first_attacker_round1(self) -> int:
+        best = None
+        cands: list[int] = []
+        for p in range(self.n):
+            tr = [rank_strength(c["rank"]) for c in self.hands[p] if c["suit"] == self.trump]
+            if tr:
+                s = min(tr)
+                if best is None or s < best:
+                    best, cands = s, [p]
+                elif s == best:
+                    cands.append(p)
+        if best is None:
+            return (self.dealer + 1) % self.n
+        for p in self._cw((self.dealer + 1) % self.n):
+            if p in cands:
+                return p
+        return (self.dealer + 1) % self.n
+
+    def _start_turn(self, attacker: int) -> None:
+        self.attacker = attacker
+        self.defender = self._next_can_act(attacker, include_start=False)
+        self.table = []
+        self.limit = len(self.hands[self.defender])
+        self.phase = PHASE_ATTACK
+        self.throws_started = False
+        self.throw_order = []
+        self.throw_pos = 0
+        self.pass_count = 0
+        self.last_thrower = None
+        self._log(f"\u2014 Новый ход. Заходит {self.name(attacker)}, защищается {self.name(self.defender)}.")
+        # детект зависания: повтор стартовой позиции хода => тупик
+        self.turn_count += 1
+        sig = self._position_signature()
+        if sig in self._pos_seen or self.turn_count > 4000:
+            self._log("\u2014 Тупик: позиция повторилась или ходов слишком много. Кон \u2014 ничья.")
+            self._finish_round(None, stalemate=True)
+            return
+        self._pos_seen.add(sig)
+
+    # ------------------------------------------------------------------ #
+    # пауза между конами
+    # ------------------------------------------------------------------ #
+    def _begin_break(self) -> None:
+        """Кон окончен: не начинаем следующий, пока игроки не подтвердят."""
+        self.phase = PHASE_BREAK
+        self.ready = {i for i, pl in enumerate(self.players) if pl["is_bot"]}
+        self.break_started = time.monotonic()
+        if self.all_ready():
+            # подтверждать некому (все места — боты): пауза не нужна
+            self.start_pending_round()
+            return
+        self._log(f"Кон {self.round_no - 1} окончен. Следующий кон — после подтверждения игроков.")
+
+    def mark_ready(self, p: int) -> None:
+        if self.phase != PHASE_BREAK:
+            return
+        if not 0 <= p < self.n:
+            return
+        self.ready.add(p)
+        if self.all_ready():
+            self.start_pending_round()
+
+    def all_ready(self) -> bool:
+        """Готовы все, кого ждём: боты (и отключившиеся, за которых играет бот) — сразу."""
+        return all(i in self.ready for i, pl in enumerate(self.players) if not pl["is_bot"])
+
+    def waiting_names(self) -> list[str]:
+        """Кого ещё ждём с подтверждением следующего кона."""
+        return [pl["name"] for i, pl in enumerate(self.players)
+                if not pl["is_bot"] and i not in self.ready]
+
+    def break_left(self) -> float:
+        if self.phase != PHASE_BREAK:
+            return 0.0
+        return max(0.0, self.break_seconds - (time.monotonic() - self.break_started))
+
+    def start_pending_round(self) -> None:
+        """Начать отложенный кон (все подтвердили или вышло время паузы)."""
+        if self.finished or self.phase != PHASE_BREAK:
+            return
+        self._start_round()
+
+    # ------------------------------------------------------------------ #
+    # действия
+    # ------------------------------------------------------------------ #
+    def apply(self, p: int, action: dict) -> None:
+        if self.finished:
+            raise GameError("Партия завершена")
+        if self.phase == PHASE_BREAK:
+            if action.get("type") != "ready":
+                raise GameError("Кон окончен: можно только подтвердить следующий")
+            if not 0 <= p < self.n:
+                raise GameError("Такого игрока нет за столом")
+            self.mark_ready(p)
+            return
+        if p != self.current:
+            raise GameError("Сейчас не ваш ход")
+        t = action.get("type")
+        if self.phase == PHASE_ATTACK and t == "attack":
+            self._do_attack(p, action.get("cards", []))
+        elif self.phase == PHASE_DEFEND and t == "defend":
+            self._do_defend(p, action["attack"], action["card"])
+        elif self.phase == PHASE_DEFEND and t == "take":
+            self._do_take(p)
+        elif self.phase == PHASE_THROW and t == "throw":
+            self._do_throw(p, action.get("cards", []))
+        elif self.phase == PHASE_THROW and t == "pass":
+            self._do_pass(p)
+        else:
+            raise GameError("Недопустимое действие в текущей фазе")
+
+    def _do_attack(self, p: int, ids: list[str]) -> None:
+        if self.table:
+            raise GameError("Заход возможен только по пустому столу")
+        if not ids:
+            raise GameError("Нужно выложить хотя бы одну карту")
+        cards = [self._card(p, cid) for cid in ids]
+        if len({c["rank"] for c in cards}) != 1:
+            raise GameError("Карты захода должны быть одного достоинства")
+        if len(cards) > self.limit:
+            raise GameError("Нельзя выложить больше карт, чем на руке у защищающегося")
+        for c in cards:
+            self._pull(p, c["id"])
+            self.table.append({"attack": c, "defense": None, "attack_by": p})
+        self._log(f"{self.name(p)} заходит: " + ", ".join(card_str(c) for c in cards))
+        self.phase = PHASE_DEFEND
+
+    def _do_defend(self, p: int, attack_id: str, card_id: str) -> None:
+        slot = None
+        for s in self.table:
+            if s["attack"]["id"] == attack_id and s["defense"] is None:
+                slot = s
+                break
+        if slot is None:
+            raise GameError("Эта карта атаки уже побита или отсутствует")
+        card = self._card(p, card_id)
+        if not card_beats(slot["attack"], card, self.trump):
+            raise GameError("Эта карта не бьёт карту атаки")
+        self._pull(p, card_id)
+        slot["defense"] = card
+        self._log(f"{self.name(p)} бьёт {card_str(slot['attack'])} -> {card_str(card)}")
+        if not self.uncovered():
+            self._defense_complete()
+
+    def _do_take(self, p: int) -> None:
+        self._end_turn("zabor")
+
+    def _do_throw(self, p: int, ids: list[str]) -> None:
+        if not ids:
+            raise GameError("Нужно указать карты для подкидывания")
+        cards = [self._card(p, cid) for cid in ids]
+        if len({c["id"] for c in cards}) != len(cards):
+            raise GameError("Карта указана дважды")
+        # подкидывать можно карты разных достоинств — важно лишь, чтобы каждое
+        # из них уже лежало на столе (кодекс, V.5)
+        ranks = self.table_ranks()
+        for c in cards:
+            if c["rank"] not in ranks:
+                raise GameError("Можно подкидывать только достоинства, которые есть на столе")
+        if len(self.table) + len(cards) > self.limit:
+            raise GameError("Превышен лимит карт атаки")
+        for c in cards:
+            self._pull(p, c["id"])
+            self.table.append({"attack": c, "defense": None, "attack_by": p})
+        self._log(f"{self.name(p)} подкидывает: " + ", ".join(card_str(c) for c in cards))
+        self.last_thrower = p
+        self.pass_count = 0
+        self.phase = PHASE_DEFEND
+
+    def _do_pass(self, p: int) -> None:
+        self.pass_count += 1
+        order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
+        if not order or self.pass_count >= len(order):
+            self._log(f"{self.name(p)} — пас. Все сказали «пас».")
+            self._end_turn("bito")
+            return
+        self._log(f"{self.name(p)} — пас.")
+        self.throw_order = order
+        cand = [q for q in self._cw(p)[1:] if q in order]
+        self.throw_pos = order.index(cand[0]) if cand else 0
+        self.phase = PHASE_THROW
+
+    def _defense_complete(self) -> None:
+        # Право подкидывать переходит к другому игроку только по «пасу»
+        # (правила, V): сказал «пас» — ход перешёл дальше по кругу. Пока игрок
+        # не сказал «пас», после каждой отбитой карты он сам решает, добавить
+        # ещё одну или закончить. Поэтому после отбоя право остаётся у того,
+        # кто подкинул.
+        if not self.throws_started:
+            self.throws_started = True
+            self._next_thrower(after=None)
+        else:
+            self.phase = PHASE_THROW
+
+    def _next_thrower(self, after: int | None) -> None:
+        order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
+        self.throw_order = order
+        if not order:
+            self._end_turn("bito")
+            return
+        if after is None:
+            self.throw_pos = 0
+        else:
+            cand = [q for q in self._cw(after)[1:] if q in order]
+            self.throw_pos = order.index(cand[0]) if cand else 0
+        self.pass_count = 0
+        self.phase = PHASE_THROW
+
+    # ------------------------------------------------------------------ #
+    # окончание хода
+    # ------------------------------------------------------------------ #
+    def _end_turn(self, result: str) -> None:
+        cards = []
+        for slot in self.table:
+            cards.append(slot["attack"])
+            if slot["defense"]:
+                cards.append(slot["defense"])
+        if result == "bito":
+            self.bity[self.defender].extend(cards)
+            self._log(f"{self.name(self.defender)} отбился.")
+        else:
+            self.hands[self.defender].extend(cards)
+            self._log(f"{self.name(self.defender)} забирает карты со стола.")
+        self.table = []
+
+        self._draw()
+
+        alive = [p for p in range(self.n) if self.in_kon[p] and self.hands[p]]
+        if len(alive) <= 1:
+            self._finish_round(alive[0] if len(alive) == 1 else None)
+            return
+
+        if result == "bito":
+            nxt = self._next_can_act(self.defender, include_start=True)
+        else:
+            nxt = self._next_can_act(self.defender, include_start=False)
+        self._start_turn(nxt)
+
+    def _draw(self) -> None:
+        order = [q for q in self._cw(self.attacker) if q != self.defender] + [self.defender]
+        for p in order:
+            while len(self.hands[p]) < 6 and self.deck:
+                self.hands[p].append(self.deck.pop(0))
+        if not self.deck:
+            for p in range(self.n):
+                if self.in_kon[p] and not self.hands[p]:
+                    self.in_kon[p] = False
+                    self._log(f"{self.name(p)} вышел из кона.")
+
+    def _finish_round(self, durak: int | None, stalemate: bool = False) -> None:
+        bita_sums = [sum(card_points(c) for c in self.bity[p]) for p in range(self.n)]
+        expected = DECK_TOTAL_POINTS * self.num_decks
+        delta = [0] * self.n
+        if durak is not None:
+            hand_value = sum(card_points(c) for c in self.hands[durak])
+            control = sum(bita_sums) + hand_value
+            for p in range(self.n):
+                delta[p] = bita_sums[p]
+            delta[durak] = bita_sums[durak] - hand_value * self.multiplier
+            self._log(
+                f"Кон {self.round_no} окончен. Дурак: {self.name(durak)}. "
+                f"Контроль: {control}/{expected}."
+            )
+        else:
+            # ничья, в том числе тупиковая (все карты на руках — «мёртвые»)
+            control = sum(bita_sums)
+            if stalemate:
+                control += sum(card_points(c) for h in self.hands for c in h)
+            for p in range(self.n):
+                delta[p] = bita_sums[p]
+            label = "ничья (тупик)" if stalemate else "ничья"
+            self._log(f"Кон {self.round_no} окончен: {label}. Контроль: {control}/{expected}.")
+        if control != expected:
+            self._log(f"!! ВНИМАНИЕ: контрольная сумма {control} != {expected}")
+
+        for p in range(self.n):
+            self.scores[p] += delta[p]
+        self.round_results.append(
+            {
+                "round": self.round_no,
+                "durak": durak,
+                "durak_name": self.name(durak) if durak is not None else None,
+                # карты, оставшиеся у Дурака на руке: за них начислен штраф,
+                # и их видно в итогах кона
+                "durak_hand": [dict(c) for c in self.hands[durak]] if durak is not None else [],
+                "durak_hand_points": hand_value if durak is not None else 0,
+                "bita": bita_sums,
+                "delta": list(delta),
+                "control": control,
+                "expected": expected,
+                "scores": list(self.scores),
+            }
+        )
+        self.prev_durak = durak
+        self.round_no += 1
+        if self.round_no > self.num_rounds:
+            self._finish_game()
+        else:
+            self.dealer = durak if durak is not None else self.leader
+            # следующий кон не начинается сам: ждём игроков (или таймаут)
+            self._begin_break()
+
+    def _finish_game(self) -> None:
+        self.finished = True
+        self.phase = PHASE_OVER
+        total = sum(self.scores)
+        avg = total / self.n
+        self.balances = [self.scores[p] - avg for p in range(self.n)]
+        self.money = [round(self.balances[p] * self.price, 2) for p in range(self.n)]
+        # гасим остаток округления, чтобы сумма платежей равнялась сумме получений
+        residual = round(sum(self.money), 2)
+        if residual != 0:
+            idx = max(range(self.n), key=lambda i: abs(self.balances[i]))
+            self.money[idx] = round(self.money[idx] - residual, 2)
+        self._log("Партия завершена!")
+
+    # ------------------------------------------------------------------ #
+    # представление состояния
+    # ------------------------------------------------------------------ #
+    def legal(self, p: int) -> dict:
+        la: dict = {"phase": self.phase}
+        if self.finished:
+            return la
+        if self.phase == PHASE_BREAK:
+            la["ready"] = {"can_ready": p not in self.ready, "waiting": self.waiting_names()}
+            return la
+        if p != self.current:
+            return la
+        if self.phase == PHASE_ATTACK:
+            ranks: dict[str, list[str]] = {}
+            for c in self.hands[p]:
+                ranks.setdefault(c["rank"], []).append(c["id"])
+            la["attack"] = {"ranks": ranks, "max": self.limit}
+        elif self.phase == PHASE_DEFEND:
+            opts = []
+            for slot in self.table:
+                if slot["defense"] is None:
+                    cards = [c["id"] for c in self.hands[p] if card_beats(slot["attack"], c, self.trump)]
+                    opts.append({"attack": slot["attack"]["id"], "cards": cards})
+            la["defend"] = {"options": opts, "can_take": True}
+        elif self.phase == PHASE_THROW:
+            tr = self.table_ranks()
+            max_add = self.limit - len(self.table)
+            ranks = {}
+            if max_add > 0:
+                for c in self.hands[p]:
+                    if c["rank"] in tr:
+                        ranks.setdefault(c["rank"], []).append(c["id"])
+            la["throw"] = {"ranks": ranks, "max": max_add, "can_pass": True}
+        return la
+
+    def view(self, p: int) -> dict:
+        players = []
+        for i, pl in enumerate(self.players):
+            players.append(
+                {
+                    "name": pl["name"],
+                    "is_bot": pl["is_bot"],
+                    "connected": pl.get("connected", True),
+                    "hand_count": len(self.hands[i]),
+                    "bita_count": sum(card_points(c) for c in self.bity[i]),
+                    "bita_cards": len(self.bity[i]),
+                    "score": self.scores[i],
+                    "in_kon": self.in_kon[i],
+                    "is_attacker": i == self.attacker,
+                    "is_defender": i == self.defender,
+                    "is_current": i == self.current,
+                }
+            )
+        table = [
+            {
+                "attack": slot["attack"],
+                "defense": slot["defense"],
+                # кто выложил карту атаки: по ней анимация летит от нужного места
+                "by": slot.get("attack_by"),
+            }
+            for slot in self.table
+        ]
+        return {
+            "type": "state",
+            "you": p,
+            "round_no": self.round_no - 1 if self.phase == PHASE_BREAK else min(self.round_no, self.num_rounds),
+            "num_rounds": self.num_rounds,
+            "players": players,
+            "hand": self.hands[p] if not self.finished else [],
+            "table": table,
+            "deck_count": len(self.deck),
+            "trump": self.trump,
+            "trump_card": self.trump_card,
+            "trump_owner": self.trump_owner,
+            "phase": self.phase,
+            "break_left": round(self.break_left(), 1) if self.phase == PHASE_BREAK else 0,
+            "ready": sorted(self.ready),
+            "waiting": self.waiting_names() if self.phase == PHASE_BREAK else [],
+            "current": self.current,
+            "attacker": self.attacker,
+            "defender": self.defender,
+            "limit": self.limit,
+            "attack_count": len(self.table),
+            "table_ranks": sorted(self.table_ranks(), key=rank_strength),
+            "legal": self.legal(p),
+            "log": self.log[-40:],
+            "finished": self.finished,
+            "round_results": self.round_results,
+            "balances": self.balances,
+            "money": self.money,
+            "multiplier": self.multiplier,
+            "price": self.price,
+            "deck_size": self.deck_size,
+            "num_decks": self.num_decks,
+        }
