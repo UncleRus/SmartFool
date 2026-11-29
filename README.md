@@ -114,6 +114,53 @@ PYTHONPATH=. ./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert �
 аудита закрыты (поддельные Origin, перебор кодов, спам столами, мусорные
 настройки, нагрузка ботами).
 
+## Сборка под Windows
+
+Игра собирается в самодостаточный пакет: распаковал архив, двойной клик по
+`UmnyDurak.exe` — открылся браузер с игрой. Ни Python, ни интернет на машине
+игрока не нужны: внутрь кладётся embed-Python 3.12, все зависимости и лаунчер.
+
+Собирается на Linux, без Wine: лаунчер компилируется mingw-w64, Python берётся
+официальным embed-дистрибутивом, зависимости — колёсами под `cp312 win_amd64`.
+
+Подготовка (один раз, подробно — в `tools/win/README-build.md`):
+
+```bash
+mkdir -p /tmp/opencode/winbuild && curl -A "Mozilla/5.0" -O \
+  --output-dir /tmp/opencode/winbuild \
+  https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+
+# колёса под Windows — те же версии, что в requirements.txt, плюс их зависимости
+for pkg in fastapi uvicorn websockets annotated-doc annotated-types anyio click \
+           colorama deprecated h11 idna opentelemetry-api pydantic pydantic-core \
+           sniffio starlette typing-extensions typing-inspection wrapt; do
+  ./.venv/bin/python -m pip download --no-cache-dir --no-deps \
+    --dest /tmp/opencode/winbuild/wheels --only-binary=:all: \
+    --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 "$pkg"
+done
+
+# кросс-компилятор распаковывается в /tmp/opencode/mingw/root (gcc-mingw-w64-x86-64-posix)
+```
+
+Сборка и результат:
+
+```bash
+./tools/win/build_win.sh
+```
+
+- `dist/UmnyDurak/` — папка игры;
+- `dist/UmnyDurak-win64.zip` — то, что отдаётся игроку (~16 МБ).
+
+Внутри `UmnyDurak.exe` (лаунчер на C, `packaging/launcher.c`), `app/` (сервер и
+статика), `python/` (embed-Python и пакеты), `RULES.pdf`, `RULES.md`, `LICENSE`,
+«Прочти меня.txt» и «Запустить без exe.cmd» на случай, если exe заблокирован.
+Лаунчер поднимает uvicorn на первом свободном порту от 8777; если игра уже
+запущена, повторный запуск просто открывает её в браузере. `dist/` — сборочный
+артефакт и в git не попадает.
+
+Пакет проверен на чистой Windows 10 x64 в VirtualBox: exe запускается, Firefox
+сам открывает страницу игры, карты и партия работают.
+
 ## Лицензия
 
 Код игры распространяется по лицензии MIT — см. [`LICENSE`](LICENSE).
