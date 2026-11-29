@@ -53,6 +53,7 @@ PY
 echo "== кодекс правил"
 cp "$ROOT/static/docs/RULES.pdf" "$APP/RULES.pdf"
 cp "$ROOT/RULES.md" "$APP/RULES.md"
+cp "$ROOT/LICENSE" "$APP/LICENSE"
 
 echo "== файлы игры"
 cp -a "$ROOT/server" "$APP/app/server"
