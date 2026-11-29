@@ -1,0 +1,24 @@
+# Зависимости Windows-пакета: точные версии, с которыми игра проверена.
+# linux-версии живут в requirements.txt; здесь — то же самое плюс транзитивные
+# зависимости, скачанные колёсами под cp312 win_amd64.
+#
+# uvicorn — без extra [standard]: uvloop и httptools нужны только на POSIX.
+fastapi==0.165.0
+uvicorn==0.54.0
+websockets==17.4
+starlette==1.10.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+annotated-types==0.8.0
+annotated-doc==0.0.7
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+anyio==4.16.0
+idna==3.20
+sniffio==1.3.1
+click==8.5.1
+h11==0.16.0
+colorama==0.4.6
+deprecated==3.0.1
+wrapt==2.5.2
+opentelemetry-api==1.45.2

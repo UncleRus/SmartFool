@@ -83,6 +83,11 @@ tools/break_test.py     пауза между конами: подтвержде
 tools/sec_test.py       регрессия по отчёту об уязвимостях (32 проверки)
 tools/attack_check.py   повтор атак из аудита на отдельном порту
 tools/keys_test.py      клавиатура: посторонние клавиши (включая PrintScreen) игнорируются
+tools/win/get-deps.sh   скачать зависимости для Windows-сборки в build/win-deps
+tools/win/build_win.sh  собрать пакет для Windows в dist/
+tools/win/check_deps.py проверка полноты зависимостей в собранном пакете
+README-win.md       инструкция для игрока, попавшая в пакет как «Прочти меня.txt»
+README-build-win.md как собрать Windows-пакет: зависимости, шаги, разбор ошибок
 ```
 
 ## Ресурсы карт
@@ -123,33 +128,24 @@ PYTHONPATH=. ./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert �
 Собирается на Linux, без Wine: лаунчер компилируется mingw-w64, Python берётся
 официальным embed-дистрибутивом, зависимости — колёсами под `cp312 win_amd64`.
 
-Подготовка (один раз, подробно — в `tools/win/README-build.md`):
+На машине сборщика нужны python3 с pip и кросс-компилятор mingw-w64
+(Debian/Ubuntu — `sudo apt install mingw-w64`). Дальше два шага, всё
+происходит внутри проекта (`build/` — кэш зависимостей, `dist/` — результат):
 
 ```bash
-mkdir -p /tmp/opencode/winbuild && curl -A "Mozilla/5.0" -O \
-  --output-dir /tmp/opencode/winbuild \
-  https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+# 1. один раз: скачать embed-Python и колёса под Windows в build/win-deps (~30 МБ)
+./tools/win/get-deps.sh
 
-# колёса под Windows — те же версии, что в requirements.txt, плюс их зависимости
-for pkg in fastapi uvicorn websockets annotated-doc annotated-types anyio click \
-           colorama deprecated h11 idna opentelemetry-api pydantic pydantic-core \
-           sniffio starlette typing-extensions typing-inspection wrapt; do
-  ./.venv/bin/python -m pip download --no-cache-dir --no-deps \
-    --dest /tmp/opencode/winbuild/wheels --only-binary=:all: \
-    --platform win_amd64 --python-version 3.12 --implementation cp --abi cp312 "$pkg"
-done
-
-# кросс-компилятор распаковывается в /tmp/opencode/mingw/root (gcc-mingw-w64-x86-64-posix)
-```
-
-Сборка и результат:
-
-```bash
+# 2. собрать пакет — ничего не скачивает, только проверяет, что всё на месте
 ./tools/win/build_win.sh
 ```
 
+- `build/win-deps/` — кэш зависимостей, в git не попадает;
 - `dist/UmnyDurak/` — папка игры;
 - `dist/UmnyDurak-win64.zip` — то, что отдаётся игроку (~16 МБ).
+
+Подробности, список зависимостей и разбор ошибок — в
+[`README-build-win.md`](README-build-win.md).
 
 Внутри `UmnyDurak.exe` (лаунчер на C, `packaging/launcher.c`), `app/` (сервер и
 статика), `python/` (embed-Python и пакеты), `RULES.pdf`, `RULES.md`, `LICENSE`,
