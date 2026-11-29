@@ -1,7 +1,7 @@
 # Умный дурак — веб-приложение
 
 Сетевая карточная игра «Умный дурак» на нескольких человек. Реализована на
-**Python** (FastAPI + WebSocket) с фронтендом на **HTML + CSS + JavaScript**. Любого игрока-человека можно заменить
+**Python** (Starlette + WebSocket) с фронтендом на **HTML + CSS + JavaScript**. Любого игрока-человека можно заменить
 компьютерным игроком: бота добавляют в лобби вручную, а если человек
 отключается во время партии — его место **автоматически** занимает бот.
 
@@ -26,7 +26,9 @@ python3 -m venv .venv
 
 ## Как играть
 
-1. Введите имя → **Создать стол**. Другие игроки входят по коду стола.
+1. Введите имя → **Создать стол**. Другие игроки входят по коду стола
+   или по QR-коду из лобби: наведите камеру телефона — игра откроется
+   с уже вписанным кодом.
 2. В лобби настройте партию (колода 36/52, число колод, число конов,
    множитель штрафа Дурака, цена очка) и нажмите **+ Бот**, чтобы добавить
    компьютерного игрока на любое место.
@@ -66,7 +68,8 @@ server/engine.py    движок партии: коны, ходы, добор, �
 server/ai.py        стратегия компьютерного игрока
 server/security.py  пределы, валидация настроек/имён, лимиты частоты, белый список Origin
 server/rooms.py     столы, места, подмена человек↔бот, рассылка состояний
-server/app.py       FastAPI: HTTP-статика + WebSocket /ws
+server/netinfo.py   адреса этой машины в локальной сети (для QR и подсказки)
+server/app.py       Starlette: HTTP-статика, QR-код подключения, WebSocket /ws
 static/index.html   экраны: меню, лобби, стол, результаты, правила
 static/style.css    оформление (зелёное сукно)
 static/app.js       WebSocket-клиент, отрисовка, действия, чат, авто-reconnect
@@ -80,12 +83,14 @@ tools/ws_test.py        сквозной тест протокола (TestClient
 tools/sub_test.py       тест подмены человека ботом на живом сервере
 tools/throw_test.py     приоритет подкидывания: право уходит только по «пасу»
 tools/break_test.py     пауза между конами: подтверждение игроков или таймаут
-tools/sec_test.py       регрессия по отчёту об уязвимостях (32 проверки)
+tools/sec_test.py       регрессия по отчёту об уязвимостях (35 проверок)
 tools/attack_check.py   повтор атак из аудита на отдельном порту
 tools/keys_test.py      клавиатура: посторонние клавиши (включая PrintScreen) игнорируются
 tools/win/get-deps.sh   скачать зависимости для Windows-сборки в build/win-deps
 tools/win/build_win.sh  собрать пакет для Windows в dist/
 tools/win/check_deps.py проверка полноты зависимостей в собранном пакете
+android/            приложение для Android: WebView + встроенный Python (Chaquopy)
+tools/android/build_android.sh  собрать APK в dist/
 README-win.md       инструкция для игрока, попавшая в пакет как «Прочти меня.txt»
 README-build-win.md как собрать Windows-пакет: зависимости, шаги, разбор ошибок
 ```
@@ -101,14 +106,14 @@ README-build-win.md как собрать Windows-пакет: зависимос
 ## Тесты и проверки
 
 ```bash
-PYTHONPATH=. ./.venv/bin/python tools/selftest.py      # 1500 партий бот-в-бота, контроль 120×колод
-PYTHONPATH=. ./.venv/bin/python tools/ws_test.py       # протокол, партия до конца
-PYTHONPATH=. ./.venv/bin/python tools/sub_test.py      # обрыв игрока → бот играет за него → возврат
-PYTHONPATH=. ./.venv/bin/python tools/throw_test.py    # подкидывает тот, кто не сказал «пас»
-PYTHONPATH=. ./.venv/bin/python tools/break_test.py    # кон ждёт подтверждения или минуту
-PYTHONPATH=. ./.venv/bin/python tools/sec_test.py      # 32 проверки защиты (по отчёту об уязвимостях)
-PYTHONPATH=. ./.venv/bin/python tools/attack_check.py  # повтор атак из аудита на своём порту 8201
-PYTHONPATH=. ./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert и пр. интерфейс не трогают
+./.venv/bin/python tools/selftest.py      # 1500 партий бот-в-бота, контроль 120×колод
+./.venv/bin/python tools/ws_test.py       # протокол, партия до конца
+./.venv/bin/python tools/sub_test.py      # обрыв игрока → бот играет за него → возврат
+./.venv/bin/python tools/throw_test.py    # подкидывает тот, кто не сказал «пас»
+./.venv/bin/python tools/break_test.py    # кон ждёт подтверждения или минуту
+./.venv/bin/python tools/sec_test.py      # 35 проверок защиты (по отчёту об уязвимостях)
+./.venv/bin/python tools/attack_check.py  # повтор атак из аудита на своём порту 8201
+./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert и пр. интерфейс не трогают
 ```
 
 `selftest.py` проверяет, что сумма очков контроля всегда равна 120×колод, а
@@ -157,6 +162,41 @@ PYTHONPATH=. ./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert �
 Пакет проверен на чистой Windows 10 x64 в VirtualBox: exe запускается, Firefox
 сам открывает страницу игры, карты и партия работают.
 
+## Приложение для Android
+
+Игра ставится на планшет или телефон как обычное приложение: внутри APK лежит
+тот же сервер (`server/`, `static/`) и Python 3.14 (Chaquopy). Приложение
+поднимает сервер на `0.0.0.0` и показывает игру в WebView — то есть код игры
+один и тот же на десктопе, в Windows-пакете и на Android.
+
+**Как играть компанией без интернета.** Один игрок включает на устройстве
+точку доступа Wi-Fi и запускает приложение; остальные подключаются к этой
+точке и открывают адрес из QR-кода в лобби. Тот же QR работает и в домашней
+сети: адрес берётся из интерфейсов устройства, в шапке приложения показаны
+«Этот планшет: http://127.0.0.1:…» и «Другие игроки (та же сеть): …».
+
+Сборка — на Linux, без Android Studio:
+
+```bash
+# нужны: Android SDK (platform 36, build-tools 36.0.0), JDK 21, python3.14
+./tools/android/build_android.sh            # assembleDebug → dist/UmnyDurak-android-debug.apk
+BUILD_TYPE=release ./tools/android/build_android.sh   # → dist/UmnyDurak-android-release.apk
+adb install -r dist/UmnyDurak-android-release.apk
+```
+
+Релизная сборка подписывается отладочным ключом (`signingConfig signingConfigs.debug`
+в `android/app/build.gradle`) — этого достаточно, чтобы ставить её на устройство
+для проверки. Для раздачи в магазин нужно завести собственный keystore и
+подставить его в `signingConfigs.release`.
+
+Скрипт сам копирует `server/` и `static/` в `android/app/src/main/assets/app`,
+поэтому правки в игре попадают в APK при следующей сборке. Пути к SDK и JDK
+берутся из `ANDROID_HOME`/`SDK_ROOT`/`local.properties` и `JAVA_HOME`; Gradle
+подтягивается wrapper'ом из `android/`, AGP и Chaquopy скачиваются при первой
+сборке. Пакеты Python для приложения перечислены в `android/app/build.gradle`
+(раздел `chaquopy`), при изменении `requirements.txt` их нужно повторить там.
+`dist/*.apk` — сборочный артефакт и в git не попадает.
+
 ## Лицензия
 
 Код игры распространяется по лицензии MIT — см. [`LICENSE`](LICENSE).
@@ -169,7 +209,9 @@ PYTHONPATH=. ./.venv/bin/python tools/keys_test.py     # PrintScreen/F1/Insert �
 ## Защита
 
 * **Origin** WebSocket сверяется с адресами сервера: чужой домен и `file://`
-  отвергаются (защита от CSWSH). Игру по доменному имени или через прокси
+  отвергаются (защита от CSWSH). Клиенты локальной сети и точки доступа
+  (приватные адреса `192.168.*`, `10.*`, `169.254.*`) допускаются — иначе
+  телефоны не смогли бы подключиться к планшету-хосту. Игру по доменному имени или через прокси
   нужно разрешить явно: `DURAK_ALLOWED_ORIGINS="https://durak.example"`.
 * **Валидация всего входа**: настройки (колода 36/52, 1–6 колод, 1–100 конов,
   множитель 1–10, цена 0.01–1000), имена (24 символа), названия столов

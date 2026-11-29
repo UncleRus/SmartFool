@@ -18,7 +18,7 @@
       </label>
       <button id="create" class="primary">Создать стол</button>
       <div class="join-row">
-        <input id="roomcode" placeholder="код стола" maxlength="8" autocomplete="off">
+        <input id="roomcode" placeholder="код стола" maxlength="16" autocomplete="off">
         <button id="join">Войти</button>
       </div>
       <button class="ghost help-open">Правила игры</button>
@@ -32,19 +32,31 @@
   <section id="game" class="screen">
     <header id="topbar">
       <span id="room-title" class="title"></span>
-      <span class="pill" id="room-code"></span>
+      <button type="button" class="pill code-btn" id="room-code"
+              title="Показать QR-код и ссылку для подключения">код</button>
       <span class="pill" id="round-info"></span>
       <span class="pill trump" id="trump-pill"></span>
       <span class="spacer"></span>
       <span class="pill" id="deck-pill"></span>
-      <button id="help-btn" class="ghost help-open">Правила</button>
-      <button id="score-btn" class="ghost">Таблица счёта</button>
-      <button id="leave" class="ghost">Выйти</button>
+      <span class="topbar-actions">
+        <button id="journal-open" class="ghost mobile-only">Журнал</button>
+        <button id="help-btn" class="ghost help-open">Правила</button>
+        <button id="score-btn" class="ghost">Таблица счёта</button>
+        <button id="leave" class="ghost">Выйти</button>
+      </span>
     </header>
 
     <div id="lobby">
       <div class="card-panel">
         <h2>Лобби <span class="hint" id="lobby-hint"></span></h2>
+        <div class="join-box hidden" id="join-box">
+          <img id="join-qr" alt="QR-код для подключения к столу" width="132" height="132">
+          <div class="join-text">
+            <div class="join-title">Подключить других игроков</div>
+            <a class="join-url" id="join-url" href="#" target="_blank" rel="noopener"></a>
+            <div class="join-hint">Наведите камеру телефона на QR-код — игра откроется с уже вписанным кодом стола. Устройства должны быть в одной сети (или подключены к точке доступа этого устройства).</div>
+          </div>
+        </div>
         <div id="seats" class="seats"></div>
         <div class="lobby-actions">
           <button id="addbot">+ Бот</button>
@@ -74,25 +86,9 @@
     </div>
 
     <main id="board" class="hidden">
-      <div id="ring">
-        <svg id="pairline" aria-hidden="true"></svg>
-        <div id="center">
-          <div id="table-wrap">
-            <div id="table"></div>
-          </div>
-        </div>
-        <div id="seatring"></div>
-      </div>
       <div id="status" class="status"></div>
       <div id="hand-row">
         <div id="hand-label" class="hand-label"></div>
-        <div id="hand-line">
-          <div id="hand"></div>
-          <div id="deck-zone" title="Колода и козырь">
-            <div id="deck-pile"></div>
-            <div id="deck-label" class="deck-label"></div>
-          </div>
-        </div>
         <div id="actions"></div>
       </div>
     </main>
@@ -130,6 +126,23 @@
         <div id="round-end-foot" class="round-end-foot"></div>
         <div class="lobby-actions">
           <button id="round-end-close" class="primary">Дальше</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="join-modal" class="modal hidden">
+      <div class="card-panel">
+        <h2>Подключить игрока</h2>
+        <div class="join-box">
+          <img id="jm-qr" alt="QR-код для подключения к столу" width="176" height="176">
+          <div class="join-text">
+            <div class="join-title">Код стола: <b id="jm-code"></b></div>
+            <a class="join-url" id="jm-url" href="#" target="_blank" rel="noopener"></a>
+            <div class="join-hint">Наведите камеру телефона на QR-код — игра откроется с уже вписанным кодом стола. Устройства должны быть в одной сети (или подключены к точке доступа этого устройства).</div>
+          </div>
+        </div>
+        <div class="lobby-actions">
+          <button id="join-modal-close" class="primary">Закрыть</button>
         </div>
       </div>
     </div>
@@ -247,8 +260,11 @@
       </div>
     </div>
   </div>
+  <!-- слой полёта карт: всё, что летит, рисуется здесь — поверх стола и руки -->
+  <div id="flylayer" aria-hidden="true"></div>
   </div>
 
+  <script src="/static/engine.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

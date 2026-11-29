@@ -50,11 +50,17 @@ input, select {
 input:focus, select:focus { outline: 2px solid var(--accent); }
 
 /* сцена фиксированного размера: при изменении окна масштабируется целиком */
+/* сцена занимает всё окно: раскладку считает JS в реальных пикселях,
+   никакого масштабирования «нарисованной» сцены фиксированного размера */
 #stage {
-  position: absolute; left: 50%; top: 50%;
-  width: 1360px; height: 820px; margin: -410px 0 0 -680px;
-  transform-origin: center center;
+  position: absolute; left: 0; top: 0;
+  width: 100%; height: 100vh; height: 100dvh;
+  margin: 0; overflow: hidden;
 }
+/* элементы только для узких экранов: включаются в мобильном медиазапросе */
+.mobile-only { display: none; }
+/* кнопки шапки на десктопе идут в общем потоке, на телефоне — отдельной строкой */
+.topbar-actions { display: contents; }
 .screen { display: none; height: 100%; }
 .screen.active { display: flex; }
 
@@ -80,13 +86,49 @@ input:focus, select:focus { outline: 2px solid var(--accent); }
 /* ---------------- стол ---------------- */
 #game { flex-direction: column; padding: 10px; gap: 8px; position: relative; }
 #topbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* в приложении поверх страницы висит значок адреса — не даём ему накрыть заголовок */
+body.android #topbar { padding-left: 42px; }
 #topbar .title { font-weight: 700; }
 #topbar .spacer { flex: 1; }
 .pill { background: #12362a; border: 1px solid #2f5c45; border-radius: 999px; padding: 4px 10px; font-size: 13px; }
 .pill.trump { color: var(--accent); }
+/* код стола — кнопка: по тапу открывается окно с QR-кодом и ссылкой */
+button.code-btn { font: inherit; color: inherit; cursor: pointer; line-height: 1.25; }
+button.code-btn:hover { border-color: var(--accent); color: var(--accent); }
+button.code-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* кнопка журнала в шапке подсвечена, пока панель открыта */
+.topbar-actions button.active {
+  background: rgba(240, 180, 41, .16); border-color: var(--accent); color: var(--accent);
+}
+#join-modal .join-box img { width: 176px; height: 176px; }
 
-#lobby { display: flex; justify-content: center; padding-top: 20px; }
-#lobby .card-panel { width: min(560px, 96vw); }
+/* лобби — прокручиваемый столбец: панель растёт по содержимому, а не по высоте экрана */
+#lobby {
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: 20px 10px 24px; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: #47896a rgba(0,0,0,.22);
+}
+#lobby::-webkit-scrollbar { width: 10px; }
+#lobby::-webkit-scrollbar-track { background: rgba(0,0,0,.22); border-radius: 6px; }
+#lobby::-webkit-scrollbar-thumb {
+  background: #47896a; border-radius: 6px; border: 2px solid rgba(0,0,0,.22);
+  background-clip: padding-box;
+}
+#lobby::-webkit-scrollbar-thumb:hover { background: #5aa77f; background-clip: padding-box; }
+#lobby .card-panel { width: min(560px, 96vw); flex: 0 0 auto; }
+
+/* блок подключения: QR-код стола и адрес для других устройств */
+.join-box {
+  display: flex; gap: 12px; align-items: center; margin-bottom: 12px;
+  background: rgba(240, 180, 41, .07); border: 1px solid rgba(240, 180, 41, .28);
+  border-radius: 10px; padding: 10px 12px;
+}
+.join-box.hidden { display: none; }
+.join-box img { width: 132px; height: 132px; flex: 0 0 auto; background: #fff; border-radius: 6px; padding: 4px; }
+.join-text { min-width: 0; }
+.join-title { font-weight: 700; margin-bottom: 3px; }
+.join-url { display: inline-block; color: var(--accent); font-size: 14px; word-break: break-all; }
+.join-hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
 
 .seats { display: grid; gap: 8px; margin-bottom: 12px; }
 .seat {
@@ -119,18 +161,13 @@ input:focus, select:focus { outline: 2px solid var(--accent); }
 .settings-grid label { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); gap: 4px; }
 .settings-grid input, .settings-grid select { width: 100%; }
 
-/* ---------------- доска: игроки по кругу ---------------- */
-#board { flex: 1; display: flex; flex-direction: column; gap: 6px; min-height: 0; position: relative; }
+/* ---------------- доска: сцена движка ---------------- */
+#board { flex: 1; position: relative; min-height: 0; overflow: hidden; }
 .hidden { display: none !important; }
 
-#ring { position: relative; flex: 1; min-height: 0; }
-/* стрелка — как рисунок на сукне: карты стола и места игроков лежат поверх неё */
-#pairline { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-#pairline path { filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .28)); }
-#seatring { position: absolute; inset: 0; z-index: 4; }
-
+/* места игроков: абсолютные координаты ставит движок */
 .pseat {
-  position: absolute; transform: translate(-50%, -50%); width: 132px; z-index: 4;
+  position: absolute; left: 0; top: 0; width: 132px;
   background: rgba(8, 24, 16, .78); border: 2px solid #2f5c45; border-radius: 12px;
   padding: 5px 7px; font-size: 12px; text-align: center;
   transition: border-color .15s, box-shadow .15s;
@@ -139,8 +176,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); }
 .pseat .pname { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pseat .pmeta { color: var(--muted); font-size: 11px; }
 .pseat .pbadge { font-size: 11px; color: #7fd1ff; margin: 0 2px; }
-.pseat .pbadge.atk { color: var(--accent); font-weight: 700; }
-.pseat .pbadge.def { color: #e58a96; font-weight: 700; }
+.pseat .pbadge.atk { color: #ef7b6c; font-weight: 700; }
+.pseat .pbadge.def { color: #74d295; font-weight: 700; }
+.pseat .pbadge.took { color: #a9b6ae; font-weight: 700; }
+.pseat .pbadge.thr { color: #7cc0f0; font-weight: 700; }
 /* чей сейчас ход — белая подсветка, чтобы не путалась с золотом «заходит» */
 .pseat.turn { box-shadow: 0 0 0 2px rgba(255,255,255,.16), 0 0 18px rgba(255,255,255,.08); }
 /* пара «заходит — защищается»: планка по верхнему краю и цвет рамки */
@@ -148,104 +187,69 @@ input:focus, select:focus { outline: 2px solid var(--accent); }
   content: ""; position: absolute; left: 10px; right: 10px; top: -3px; height: 4px;
   border-radius: 4px; background: transparent; transition: background-color .15s;
 }
-.pseat.atk { border-color: rgba(240,180,41,.8); }
-.pseat.atk::before { background: var(--accent); }
-.pseat.def { border-color: rgba(224,105,122,.8); }
-.pseat.def::before { background: #e0697a; }
-.pseat.turn { box-shadow: 0 0 0 3px rgba(240,180,41,.6); border-color: var(--accent); }
+/* цветное кодирование ролей: красный — атака, зелёный — защита,
+   серый — взял карты, синий — подкидывает */
+.pseat.atk { border-color: #e0503f; outline: 2px solid rgba(224,80,63,.9); outline-offset: 1px; }
+.pseat.atk::before { background: #e0503f; }
+.pseat.def { border-color: #4fb370; outline: 2px solid rgba(79,179,112,.9); outline-offset: 1px; }
+.pseat.def::before { background: #4fb370; }
+.pseat.took { border-color: #7c8c84; outline: 2px solid rgba(124,140,132,.85); outline-offset: 1px; }
+.pseat.took::before { background: #7c8c84; }
+.pseat.thr { border-color: #58a6e0; outline: 2px solid rgba(88,166,224,.9); outline-offset: 1px; }
+.pseat.thr::before { background: #58a6e0; }
+.pseat.turn { box-shadow: 0 0 0 3px rgba(240,180,41,.6); }
 .pseat.out { opacity: .55; }
 
+/* рубашки в руке соперника */
 .fan { display: flex; justify-content: center; align-items: flex-end; margin-top: 4px; min-height: 30px; }
 .fan img { width: 22px; height: 32px; margin-left: -10px; border-radius: 3px;
   box-shadow: 0 1px 3px rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.35); }
 .fan img:first-child { margin-left: 0; }
 .fan .cnt { align-self: center; margin-left: 5px; color: var(--muted); font-size: 11px; }
 
-/* центр: колода + стол */
-#center {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-  display: flex; align-items: center; gap: 26px; z-index: 2;
+/* ---- объекты сцены: движок ставит их абсолютно, CSS задаёт только вид ---- */
+.e-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; }
+.e-obj { position: absolute; left: 0; top: 0; transform-origin: 50% 50%; }
+img.e-obj {
+  border-radius: 7px; background: #fff; user-select: none; -webkit-user-drag: none;
+  box-shadow: 0 3px 9px rgba(0, 0, 0, .42);
 }
-/* колода с козырем — справа внизу, на одной линии с рукой игрока */
-#hand-line { display: flex; align-items: flex-end; gap: 14px; min-width: 0; }
-#deck-zone {
-  flex: 0 0 auto; margin-left: auto;
-  display: flex; flex-direction: column-reverse; align-items: center; gap: 6px;
-  /* слева — место под высунутый козырь, справа — под «толщину» стопки */
-  padding: 0 8px 8px 112px;
+/* козырь в руке: метка — отдельная золотая планка под картой, с зазором */
+img.e-obj.trump { box-shadow: 0 3px 9px rgba(0, 0, 0, .42); }
+.e-obj.trump-bar {
+  background: rgba(240, 180, 41, .95); border-radius: 3px;
+  box-shadow: 0 2px 10px rgba(240, 180, 41, .5);
 }
-/* карты колоды — того же размера, что и карты в руке */
-#deck-pile { position: relative; width: var(--card-w); height: var(--card-h); }
-#deck-pile img.back {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  border-radius: 7px; box-shadow: 0 3px 8px rgba(0,0,0,.5);
+img.e-obj.dim { filter: brightness(.6) saturate(.65); }
+img.e-obj.selected { box-shadow: 0 0 0 3px var(--accent), 0 12px 22px rgba(0, 0, 0, .55); }
+/* карта, которую сейчас надо бить: золотая рамка, та же, что у «бейте» */
+img.e-obj.target { box-shadow: 0 0 0 3px var(--accent), 0 8px 18px rgba(0, 0, 0, .5); }
+.e-obj.deck-badge {
+  background: var(--accent); color: #2a2105; font-weight: 700; font-size: 13px;
+  text-align: center; line-height: 20px; border-radius: 10px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .45);
 }
-#deck-pile img.trump {
-  position: absolute; left: 50%; top: 50%;
-  width: var(--card-w); height: var(--card-h);
-  /* козырь выглядывает слева от колоды, чтобы не вылезать за правый край */
-  transform: translate(-50%, -50%) rotate(90deg) translate(0, 62%);
-  border-radius: 7px; box-shadow: 0 3px 9px rgba(0,0,0,.55);
-}
-#deck-pile.solo img.trump { transform: translate(-50%, -50%); }
-.deck-label { font-size: 11px; line-height: 1.3; color: var(--muted); text-align: center; white-space: nowrap; }
-#deck-zone.empty #deck-pile { opacity: .35; }
-
-#table-wrap { display: flex; flex-direction: column; align-items: center; gap: 16px; min-height: calc(var(--card-h) * .78 + 24px); }
-#table { display: flex; gap: 16px; flex-wrap: nowrap; justify-content: center; }
-#table img {
-  width: var(--card-w); height: var(--card-h); display: block;
-  border-radius: 8px; box-shadow: 0 3px 8px rgba(0,0,0,.4);
-}
-/* карта в полёте идёт поверх соседей: и над своей парой, и над рукой.
-   ВАЖНО: position не трогаем — кроющая карта лежит absolute внутри пары, и если
-   на время полёта сделать её relative, она встанет в поток и стол «подпрыгнет». */
-#table img.flying { z-index: 40; }
-#hand img.flying { position: relative; z-index: 40; }
-.pair { position: relative; width: var(--card-w); }
-.pair .card-atk { position: relative; z-index: 1; }
-.pair .card-def {
-  position: absolute; left: calc(var(--card-w) * .15); top: calc(var(--card-h) * .12); z-index: 2;
-  transform: rotate(12deg);
-}
-.pair.uncovered .card-atk { cursor: pointer; }
-.pair.target .card-atk {
-  outline: 4px solid var(--accent); border-radius: 8px;
-  box-shadow: 0 0 0 3px rgba(240, 180, 41, .28), 0 0 20px rgba(240, 180, 41, .55);
-}
-.beat-mark {
-  position: absolute; left: 50%; top: -14px; transform: translateX(-50%);
-  background: var(--accent); color: #2a2105; font-size: 11px; font-weight: 700;
-  padding: 1px 7px; border-radius: 999px; white-space: nowrap; z-index: 5;
+.e-obj.deck-badge.empty { background: #56695f; color: #dfe8e2; }
+.e-obj.beat-mark {
+  background: rgba(240, 180, 41, .96); color: #2a2105; font-size: 11.5px; font-weight: 700;
+  line-height: 20px; letter-spacing: .2px; text-align: center; white-space: nowrap;
+  border-radius: 6px; box-shadow: 0 2px 7px rgba(0, 0, 0, .5);
 }
 
-.status { min-height: 22px; color: var(--accent); font-size: 14px; text-align: center;
-  position: relative; z-index: 3; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
-
-.hand-label { color: var(--muted); font-size: 12px; }
-
-#hand-row { display: flex; flex-direction: column; gap: 6px; }
-/* рука не переносится на новую строку: если карт много, они слегка наезжают друг на друга */
-#hand { display: flex; gap: 4px; flex-wrap: nowrap; min-width: 0; min-height: calc(var(--card-h) + 14px); padding-bottom: 8px; }
-#hand .hcard { flex: 0 0 auto; }
-.hcard { position: relative; display: block; }
-#hand img {
-  width: var(--card-w); height: var(--card-h);
-  border-radius: 8px; cursor: pointer; transition: transform .08s;
-  box-shadow: 0 3px 8px rgba(0,0,0,.4);
+/* нижняя полоса: статус, подпись руки, кнопки — поверх карт */
+.status {
+  color: var(--accent); font-size: 14px; text-align: center; z-index: 8;
+  text-shadow: 0 1px 3px rgba(0,0,0,.8); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* наведённая и выбранная карта выходят поверх соседних (они могут наезжать друг на друга) */
-#hand .hcard:hover { z-index: 4; }
-#hand .hcard.selected { z-index: 6; }
-#hand img:hover { transform: translateY(-8px); }
-#hand img.selected { transform: translateY(-14px); outline: 3px solid var(--accent); }
-#hand img.dim { filter: grayscale(.6) brightness(.7); cursor: not-allowed; }
-/* козырь: золотая планка под картой; геометрия самой карты не меняется */
-.hcard.trump::after {
-  content: ""; position: absolute; left: 6%; right: 6%; bottom: -7px; height: 3px;
-  border-radius: 2px; background: rgba(240, 180, 41, .5);
-  box-shadow: 0 0 5px rgba(240, 180, 41, .35);
-}
+.hand-label { color: var(--muted); font-size: 12px; z-index: 8; }
+#hand-row { z-index: 7; }
+#actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: center; z-index: 9; }
+#actions button { pointer-events: auto; }
+
+/* на тёмных пилюлях шапки чёрные масти были почти не видны */
+#trump-pill .suit.s, #trump-pill .suit.c { color: #dff0e7; text-shadow: none; }
+#trump-pill .suit.h, #trump-pill .suit.d { color: #e8dcb5; text-shadow: none; }
 
 /* значки мастей в текстах: пики/кресты — чёрные, бубны/червы — красные */
 .suit { font-weight: 700; }
@@ -284,7 +288,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); }
 
 /* ---------------- результаты ---------------- */
 .modal { position: absolute; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 50; }
-.modal .card-panel { width: min(460px, 94vw); }
+.modal .card-panel { width: min(460px, 94vw); background: #0e2318; }
 #result-body table { width: 100%; border-collapse: collapse; margin: 10px 0; }
 #result-body th, #result-body td { padding: 6px 8px; text-align: right; border-bottom: 1px solid #2f5c45; }
 #result-body th:first-child, #result-body td:first-child { text-align: left; }
@@ -326,7 +330,12 @@ table.score.final { margin-top: 14px; }
 .break-timer { margin-top: 3px; color: var(--muted); font-size: 12px; }
 
 /* ---- встроенная справка: правила ---- */
-#help-body { max-height: 560px; padding-right: 8px; font-size: 13.5px; line-height: 1.5; }
+/* правила: прокручивается только текст, кнопка «Закрыть» видна всегда */
+#help .card-panel { display: flex; flex-direction: column;
+  max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); }
+#help .lobby-actions { flex: 0 0 auto; margin-top: 10px; }
+#help-body { max-height: none; flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding-right: 8px; font-size: 13.5px; line-height: 1.5; }
 #help-body h3 { margin: 18px 0 6px; font-size: 14px; color: var(--accent); }
 #help-body h3:first-child { margin-top: 0; }
 #help-body ul { margin: 0; padding-left: 20px; }
@@ -336,3 +345,146 @@ table.rules-table { width: 100%; border-collapse: collapse; margin: 8px 0 4px; f
 table.rules-table th, table.rules-table td { padding: 4px 6px; text-align: center; border: 1px solid #2f5c45; }
 table.rules-table th { background: rgba(18, 54, 38, .55); font-weight: 600; }
 #menu .help-open { margin-top: 10px; width: 100%; }
+
+/* =====================================================================
+   Телефоны и планшеты: сцена не масштабируется целиком, а перекладывается.
+   Сцена фиксированного размера годится только для широкого экрана: на
+   телефоне она ужимается втрое и делает нечитаемыми и карты, и кнопки.
+   ===================================================================== */
+@media (max-width: 1100px), (pointer: coarse) {
+  :root {
+    --card-w: clamp(52px, 13.5vw, 92px);
+    --card-h: calc(var(--card-w) * 1.5);
+    --seat-w: clamp(84px, 23vw, 132px);
+  }
+  #stage {
+    position: absolute; left: 0; top: 0;
+    width: 100%; height: 100vh; height: 100dvh;
+    margin: 0; transform: none !important;
+  }
+  /* поля ввода не мельче 16px: иначе iOS сам приближает страницу при фокусе */
+  input, select, textarea { font-size: 16px; }
+  button { min-height: 40px; }
+
+  /* ---- меню и лобби ---- */
+  #menu, #lobby { overflow-y: auto; padding: 10px; }
+  .menu-panel, #lobby .card-panel { width: 100%; max-width: 560px; }
+  .settings-grid { grid-template-columns: 1fr; }
+  .join-box { padding: 8px; gap: 10px; }
+  .join-box img { width: 118px; height: 118px; }
+  .join-hint { font-size: 11.5px; }
+  .seat { flex-wrap: wrap; }
+  .seat .seat-actions { margin-left: auto; }
+  .lobby-actions { flex-wrap: wrap; }
+  .lobby-actions button, .lobby-actions .pdf-link { flex: 1 1 auto; text-align: center; }
+
+  /* ---- игра ---- */
+  #game { padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); gap: 5px; }
+  #topbar { gap: 5px; font-size: 13px; row-gap: 3px; }
+  #topbar .pill { padding: 2px 8px; font-size: 11px; }
+  #topbar .pill.code-btn { padding: 6px 9px; }
+  #topbar .title { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #topbar button { min-height: 34px; font-size: 12.5px; padding: 4px 10px; }
+  /* кнопки шапки — компактной строкой справа, а не растянутыми на весь экран */
+  .topbar-actions { display: flex; flex: 0 1 auto; margin-left: auto; justify-content: flex-end; gap: 5px; }
+  .topbar-actions button { flex: 0 0 auto; padding: 5px 9px; white-space: nowrap; }
+  #board { margin-right: 0; }
+  #game.journal-hidden #board { margin-right: 0; }
+  /* игроки по кругу, как за настоящим столом: места компактные, но на своих местах */
+  .pseat { width: var(--seat-w); padding: 3px 5px; font-size: 10px; border-width: 1px; }
+  .pseat .pname { font-size: 11px; }
+  .pseat .pmeta { font-size: 9.5px; line-height: 1.25; }
+  /* счёт виден в таблице счёта; на месте игрока оставляем карты и отбой */
+  .pseat .pmeta + .pmeta { display: none; }
+  .pseat .pbadge { font-size: 9px; line-height: 1.2; margin-top: 1px; }
+  .pseat::before { display: none; }
+  /* рубашки соперников: компактная веерная стопка, размер по числу карт */
+  .pseat .fan { margin-top: 2px; min-height: 0; gap: 0; }
+  .pseat .fan img { width: 14px; height: 21px; margin-left: -7px; border-radius: 2px; }
+  .pseat .fan .cnt { font-size: 9px; margin-left: 2px; }
+  .e-obj.beat-mark { font-size: 10px; }
+  .status { font-size: 13px; }
+
+  /* ---- рука и действия ---- */
+  #hand-label { font-size: 11px; }
+  /* высота полосы кнопок постоянна: иначе при появлении кнопок рука прыгает вверх */
+  #actions { gap: 6px; min-height: 44px; align-items: center; }
+  #actions button { flex: 0 0 auto; min-height: 44px; font-size: 15px; }
+
+  /* ---- боковая панель: выдвижной лист снизу ---- */
+  #sidebar {
+    position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto;
+    height: 45vh; height: 45dvh; z-index: 45; border-radius: 12px 12px 0 0;
+    box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+  }
+  #game.journal-hidden #sidebar { display: none; }
+  .mobile-only { display: inline-block; }
+  .side-toggle, .tab { min-height: 40px; }
+
+  /* ---- модалки: на весь экран и со скроллом ---- */
+  .modal {
+    position: fixed; align-items: flex-start; overflow: auto;
+    padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));
+  }
+  .modal .card-panel, .modal .card-panel.wide { width: 100% !important; max-width: 620px; margin: auto; }
+  #score-body, #help-body { max-height: none; }
+  #help-body { font-size: 13px; }
+  #help-body table, #result-body table { display: block; overflow-x: auto; }
+  .durak-hand img { width: 40px; height: 60px; }
+}
+
+/* на узком экране кнопки шапки уходят на свою строку, на широком — в одну */
+@media (max-width: 560px) {
+  .topbar-actions { flex: 1 1 100%; }
+}
+
+/* планшет в альбомной ориентации: места в строку, карты крупнее — экран это позволяет */
+@media (min-width: 700px) and (min-height: 521px) and (pointer: coarse) {
+  :root { --card-w: clamp(74px, 8vw, 92px); --card-h: calc(var(--card-w) * 1.5); }
+  /* на широком экране кнопки шапки в одну строку справа */
+  .topbar-actions { flex: 0 0 auto; flex-wrap: nowrap; }
+  .topbar-actions button { flex: 0 0 auto; }
+  .pseat .fan { margin-top: 4px; }
+  .pseat .fan img { width: 18px; height: 27px; margin-left: -9px; }
+}
+
+/* телефон в портрете: место в шапке только для кода комнаты, таблицы мельче */
+@media (max-width: 480px) {
+  #topbar .title { display: none; }
+  table.rules-table { font-size: 11px; }
+}
+
+/* низкий экран (телефон в альбомной ориентации): карты мельче, подписи короче */
+@media (max-height: 520px) and (pointer: coarse) {
+  :root { --card-w: clamp(38px, 7vw, 48px); --seat-w: clamp(72px, 11vw, 110px); }
+  #hand-label { display: none; }
+  .pseat .pmeta { display: none; }
+  #actions button { min-height: 38px; font-size: 14px; }
+
+  /* вся сцена в три полосы: шапка, круг игроков со столом посередине, рука с кнопками внизу */
+  #game { gap: 3px; padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); }
+  #topbar { flex-wrap: nowrap; gap: 4px; }
+  #topbar .title, #topbar .spacer { display: none; }
+  .topbar-actions { flex: 0 0 auto; }
+  .topbar-actions button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+  .pseat { padding: 2px 4px; }
+  #status { font-size: 12px; }
+  #actions button { width: auto; min-width: 110px; }
+
+  /* модалки на низком экране: компактные отступы, чтобы итоги помещались целиком */
+  .modal { padding: 6px; }
+  .modal .card-panel { padding: 12px 14px; }
+  .modal h2 { font-size: 19px; margin: 0 0 6px; }
+  #result-body table, #score-body table { font-size: 12px; }
+  #result-body th, #result-body td { padding: 3px 5px; }
+  #round-end-body table { font-size: 12px; }
+  #round-end-body th, #round-end-body td { padding: 3px 5px; }
+  .lobby-actions button { min-height: 36px; }
+}
+
+
+/* на узком телефоне QR и текст не помещаются в строку — ставим друг под друга */
+@media (max-width: 560px) {
+  .join-box { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .join-text { width: 100%; }
+}

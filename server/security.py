@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import math
 import os
 import socket
@@ -33,8 +34,8 @@ MIN_PRICE, MAX_PRICE = 0.01, 1000.0
 # Задержка бота — настройка сервера. Клиент может её только попросить,
 # сервер зажимает значение в допустимый коридор (нижняя граница гасит
 # busy-loop: при 0 драйвер ботов крутился бы без пауз).
-MIN_BOT_DELAY = float(os.environ.get("DURAK_MIN_BOT_DELAY", "0.15"))
-MAX_BOT_DELAY = 5.0
+MIN_BOT_DELAY = float(os.environ.get("DURAK_MIN_BOT_DELAY", "0.6"))
+MAX_BOT_DELAY = 10.0
 
 # лимиты частоты: (сколько раз, за сколько секунд)
 LIMIT_JOIN = (60, 10.0)
@@ -207,7 +208,18 @@ def origin_allowed(origin: str | None, host_header: str | None = None) -> bool:
     parts = urlsplit(origin)
     if parts.scheme not in ("http", "https"):
         return False
-    return (parts.hostname or "") in local_hosts()
+    host = parts.hostname or ""
+    if host in local_hosts():
+        return True
+    # Игра по локальной сети и с телефона-хоста: клиенты заходят по адресу
+    # вида 192.168.x.x, и этот адрес может принадлежать другому устройству
+    # (или быть адресом хотспота, которого нет среди интерфейсов хоста).
+    # Сайт из интернета такой Origin подделать не может.
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
 def origin_hint() -> str:

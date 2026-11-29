@@ -8,7 +8,11 @@
 """
 from __future__ import annotations
 
+import os
 import sys
+
+# запускаем из корня проекта и без PYTHONPATH
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from server.cards import beats
 from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS
@@ -258,6 +262,62 @@ def check_break() -> None:
     assert g.phase != PHASE_BREAK, "по таймауту кон не начался"
 
 
+
+def check_took_mark() -> None:
+    """Метка «взял карты»: серый абрис живёт ровно следующий ход (m07499, m07569)."""
+    from server.cards import build_deck
+    from server.engine import PHASE_ATTACK
+
+    deck = build_deck(36, 1)
+    find = lambda su, r: dict(next(c for c in deck if c["suit"] == su and c["rank"] == r))
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Защитник", "is_bot": True},
+         {"id": "2", "name": "Третий", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=6, multiplier=2, price=1.0, seed=77)
+    g.trump = "d"
+    g.trump_card = find("d", "7")
+    g.attacker, g.defender = 0, 1
+    g.phase = PHASE_ATTACK
+    g.table = []
+    g.limit = len(g.hands[1])
+    g.hands[0] = [find("c", "9"), find("c", "8"), find("c", "6")]
+    g.hands[1] = [find("s", "K"), find("h", "K")]
+    g.apply(0, {"type": "attack", "cards": [g.hands[0][0]["id"]]})
+    assert g.current == 1
+    g.apply(1, {"type": "take"})
+    v = g.view(0)
+    assert v["took"] == 1, f"метка о заборе не выставлена: {v['took']}"
+    assert v["thrower"] is None, "в атаке некому подкидывать"
+    # в следующем ходу защитник может быть заходящим — тогда он снова атакующий
+    took = v["took"]
+    start_attacker = v["attacker"]
+    # проигрываем ходы, пока не начнётся следующий (сменится заходящий)
+    guard = 0
+    while guard < 80 and g.view(0)["attacker"] == start_attacker:
+        guard += 1
+        v = g.view(0)
+        p = v["current"]
+        if p is None:
+            break
+        if v["phase"] == "attack":
+            ranks = g.legal(p)["attack"]["ranks"]
+            cid = next(iter(ranks.values()))[0]
+            g.apply(p, {"type": "attack", "cards": [cid]})
+        elif v["phase"] == "defend":
+            opts = [o for o in g.legal(p)["defend"]["options"] if o["cards"]]
+            if opts:
+                g.apply(p, {"type": "defend", "attack": opts[0]["attack"], "card": opts[0]["cards"][0]})
+            else:
+                g.apply(p, {"type": "take"})
+        elif v["phase"] == "throw":
+            g.apply(p, {"type": "pass"})
+        else:
+            break
+    assert g.view(0)["took"] != took, "метка «взял карты» не снимается"
+
+
 def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
     players = [{"id": f"p{i}", "name": f"Игрок{i+1}", "is_bot": True} for i in range(n)]
     game = DurakGame(
@@ -327,6 +387,21 @@ def check_durak_hand() -> None:
     assert g2.round_results[-1]["durak_hand_points"] == 0
 
 
+def check_seat_limit() -> None:
+    """За столом — не больше восьми игроков, и движок это тоже проверяет."""
+    def players(n: int) -> list[dict]:
+        return [{"id": i, "name": f"P{i}", "is_bot": True} for i in range(n)]
+
+    game = DurakGame(players(8), deck_size=52, num_rounds=2, seed=1)
+    assert len(game.players) == 8
+    for n in (1, 9, 10):
+        try:
+            DurakGame(players(n), deck_size=52, num_rounds=2, seed=1)
+        except GameError:
+            continue
+        raise AssertionError(f"движок принял {n} игроков")
+
+
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
@@ -337,6 +412,10 @@ def main() -> int:
     print("пауза между конами и подтверждение: ok")
     check_durak_hand()
     print("карты Дурака в итогах кона: ok")
+    check_seat_limit()
+    print("предел в восемь игроков: ok")
+    check_took_mark()
+    print("метка «взял карты»: ok")
     configs = [
         (2, 36, 1, 5, 2),
         (2, 52, 1, 5, 1),

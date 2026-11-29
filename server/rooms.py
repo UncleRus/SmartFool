@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import secrets
 
 from .ai import bot_choose
@@ -30,7 +31,7 @@ DEFAULT_SETTINGS = {
     "num_rounds": 6,
     "multiplier": 5,
     "price": 1.0,
-    "bot_delay": 0.9,
+    "bot_delay": 1.5,
 }
 
 
@@ -323,9 +324,11 @@ class Room:
                 cur = self.game.current
                 if cur is None or not self._is_bot_seat(cur):
                     break
-                delay = float(self.settings.get("bot_delay", 0.9))
+                delay = float(self.settings.get("bot_delay", 1.5))
                 delay = min(max(delay, MIN_BOT_DELAY), MAX_BOT_DELAY)
-                await asyncio.sleep(delay)
+                # лёгкий разброс: боты не должны отбивать как метроном, человеку
+                # нужно время разглядеть, что произошло на столе
+                await asyncio.sleep(delay * (0.9 + random.random() * 0.25))
                 async with self._lock:
                     if self.game is None or self.game.finished or self.game.current != cur:
                         continue

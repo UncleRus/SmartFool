@@ -16,7 +16,7 @@ import sys
 os.environ.setdefault("DURAK_MIN_BOT_DELAY", "0.01")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fastapi.testclient import TestClient  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
 
 from server import rooms as rooms_mod  # noqa: E402
 from server import security  # noqa: E402
@@ -238,6 +238,18 @@ resp = client.get("/")
 missing = [h for h in ("Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options",
                        "Referrer-Policy", "Permissions-Policy") if h not in resp.headers]
 check("FIND-010: заголовки безопасности на месте", not missing, missing or resp.headers.get("Content-Security-Policy", "")[:40])
+
+# QR и адреса для подключения: без text — отказ, текст обрезается, адреса только приватные
+resp = client.get("/api/qr.svg")
+check("QR: без параметра text — 400", resp.status_code == 400, str(resp.status_code))
+resp = client.get("/api/qr.svg", params={"text": "http://192.168.1.5:8777/#room=abc"})
+check("QR: ссылка на стол рендерится в SVG",
+      resp.status_code == 200 and resp.headers.get("content-type", "").startswith("image/svg+xml"),
+      resp.headers.get("content-type", ""))
+net = client.get("/api/net").json()
+check("сеть: отдаёт только приватные адреса",
+      all(not a.startswith(("127.", "0.", "8.8.")) for a in net.get("addresses", [])) and "port" in net,
+      str(net))
 
 run_sh = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.sh"), encoding="utf-8").read()
 check("FIND-010: по умолчанию слушаем только localhost",

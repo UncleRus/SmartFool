@@ -162,6 +162,25 @@ if [ ${#missing[@]} -gt 0 ]; then
     fi
   done
 fi
+# лишние колёса (от прежних наборов зависимостей) убираем, чтобы кэш
+# соответствовал requirements-win.txt
+stale=""
+for f in "$WHL_DIR"/*.whl; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f" | tr 'A-Z' 'a-z')"
+  keep=0
+  for pkg in "${REQS[@]}"; do
+    case "$base" in
+      "$(wheel_name "$pkg")-${pkg#*==}-"*) keep=1; break ;;
+    esac
+  done
+  [ "$keep" = 1 ] || stale="$stale $base"
+done
+if [ -n "$stale" ]; then
+  echo "   убираю лишние колёса:$stale"
+  for name in $stale; do rm -f "$WHL_DIR/$name"; done
+fi
+
 bad_whl="$(for f in "$WHL_DIR"/*.whl; do
   case "$f" in
     *none-any.whl|*win_amd64.whl|*win32.whl) ;;

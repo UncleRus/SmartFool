@@ -58,6 +58,8 @@ class DurakGame:
         self.n = len(players)
         if self.n < 2:
             raise GameError("Нужно минимум 2 игрока")
+        if self.n > 8:
+            raise GameError("Максимум 8 игроков за столом")
         self.players = [{"id": p["id"], "name": p["name"], "is_bot": bool(p.get("is_bot"))} for p in players]
         # Параметры партии проверяем и здесь: движок не должен принимать
         # заведомо неверные значения даже в обход веб-слоя.
@@ -233,6 +235,8 @@ class DurakGame:
         self.throw_pos = 0
         self.pass_count = 0
         self.last_thrower = None
+        # кто последним забрал карты со стола: подсветка места «взял и пропустил»
+        self.last_took = None
         self._log(
             f"Кон {self.round_no}. Козырь: {SUIT_SYMBOL[self.trump]} {SUIT_NAME_RU[self.trump]}. "
             f"Сдаёт: {self.name(self.dealer)}. Заходит: {self.name(self.attacker)}."
@@ -257,6 +261,7 @@ class DurakGame:
         return (self.dealer + 1) % self.n
 
     def _start_turn(self, attacker: int) -> None:
+        self.last_took = None
         self.attacker = attacker
         self.defender = self._next_can_act(attacker, include_start=False)
         self.table = []
@@ -474,7 +479,10 @@ class DurakGame:
             nxt = self._next_can_act(self.defender, include_start=True)
         else:
             nxt = self._next_can_act(self.defender, include_start=False)
+        took = self.defender if result != "bito" else None
         self._start_turn(nxt)
+        # «взял карты и пропустил ход» — метка живёт весь следующий ход
+        self.last_took = took
 
     def _draw(self) -> None:
         order = [q for q in self._cw(self.attacker) if q != self.defender] + [self.defender]
@@ -635,6 +643,9 @@ class DurakGame:
             "current": self.current,
             "attacker": self.attacker,
             "defender": self.defender,
+            # серый абрис: взял карты и пропустил ход; синий: подкидывает сейчас
+            "took": self.last_took,
+            "thrower": self.current if self.phase == PHASE_THROW else None,
             "limit": self.limit,
             "attack_count": len(self.table),
             "table_ranks": sorted(self.table_ranks(), key=rank_strength),

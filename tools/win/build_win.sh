@@ -77,7 +77,7 @@ else
 fi
 echo "   python3: $(python3 -V 2>&1)"
 echo "   embed-Python: $PY_ZIP"
-echo "   колёса: $WHL_DIR ($(ls "$WHL_DIR"/*.whl | wc -l) файлов)"
+echo "   колёса: $WHL_DIR (в кэше $(ls "$WHL_DIR"/*.whl | wc -l), нужно $(grep -c '==' "$REQ_FILE"))"
 echo "   компилятор: $GCC"
 
 # ---- 1. сборка пакета ------------------------------------------------------
@@ -106,10 +106,27 @@ PTH
 
 say "зависимости (распаковка колёс)"
 mkdir -p "$APP/python/Lib/site-packages"
-python3 - "$WHL_DIR" "$APP/python/Lib/site-packages" <<'PY'
+# Кладём в пакет ровно то, что перечислено в requirements-win.txt: лишние
+# колёса из кэша (например, от прошлых версий зависимостей) не попадают.
+python3 - "$WHL_DIR" "$APP/python/Lib/site-packages" "$REQ_FILE" <<'PY'
 import sys, zipfile, pathlib
-dst = pathlib.Path(sys.argv[2])
-wheels = sorted(pathlib.Path(sys.argv[1]).glob("*.whl"))
+whl_dir, dst, req = (pathlib.Path(a) for a in sys.argv[1:4])
+pins = []
+for line in req.read_text(encoding="utf-8").splitlines():
+    line = line.split("#", 1)[0]
+    line = "".join(line.split())
+    if "==" not in line:
+        continue
+    name, ver = line.split("==", 1)
+    pins.append((name.lower().replace("-", "_"), ver.strip()))
+wheels = []
+for name, ver in pins:
+    found = sorted(p for p in whl_dir.glob("*.whl")
+                   if p.name.lower().startswith(f"{name}-{ver}-"))
+    if not found:
+        sys.exit(f"нет колеса {name}=={ver} в {whl_dir}")
+    wheels.append(found[0])
+wheels.sort()
 for i, whl in enumerate(wheels, 1):
     print(f"  [{i}/{len(wheels)}] {whl.name}", flush=True)
     with zipfile.ZipFile(whl) as z:

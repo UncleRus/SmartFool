@@ -87,7 +87,8 @@ def state_turn_mine(state: dict) -> bool:
 
 
 async def main() -> int:
-    env = dict(os.environ, PYTHONPATH=BASE)
+    env = dict(os.environ, PYTHONPATH=BASE,
+               DURAK_MIN_BOT_DELAY="0.02")  # тесты не ждут ботов
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server.app:app", "--port", str(PORT), "--log-level", "warning"],
         cwd=BASE, env=env,

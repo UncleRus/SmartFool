@@ -11,6 +11,12 @@ const RED = new Set(["h", "d"]);
 /* сцена фиксированного размера: при изменении окна масштабируется целиком */
 const STAGE_W = 1360, STAGE_H = 820;
 let STAGE_SCALE = 1;
+/* узкий или тач-экран: сцену не масштабируем, а перекладываем (см. style.css) */
+const MOBILE_MQ = window.matchMedia("(max-width: 1100px), (pointer: coarse)");
+/* в приложении на Android кодекс в PDF не нужен: файл там неудобно смотреть,
+   а правила есть прямо в окне «Правила игры» */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+function isMobile() { return MOBILE_MQ.matches; }
 const SIDE_KEY = "durak_side_hidden";
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -51,9 +57,74 @@ let roomName = localStorage.getItem(ROOMNAME_KEY) || null;
 let seenRounds = -1;   /* сколько конов уже показано игроку (-1 — ещё не видели состояний) */
 let room = null;
 let state = null;
+const MAX_SEATS = 8;
 let lastPlayers = [];
 let sel = new Set();
 let target = null;
+/* ссылка, по которой другие игроки входят в этот стол (QR в лобби) */
+let joinUrlCache = "";
+let hashHint = "";
+
+/* ссылка для подключения к этому столу: адрес в локальной сети + код */
+async function joinLink() {
+  if (!room) return "";
+  const r = await fetch("/api/net", { cache: "no-store" });
+  const data = await r.json();
+  const addr = (data.addresses || [])[0];
+  if (!addr) return "";
+  const port = location.port || data.port || 80;
+  return `http://${addr}:${port}/#room=${room.id}`;
+}
+
+async function updateJoinBox() {
+  const box = $("join-box");
+  if (!box) return;
+  if (!room) { box.classList.add("hidden"); return; }
+  try {
+    const url = await joinLink();
+    if (!url) { box.classList.add("hidden"); return; }
+    if (url !== joinUrlCache) {
+      joinUrlCache = url;
+      /* в строке — только адрес: полный адрес с кодом не влезает и рвётся посередине */
+      $("join-url").textContent = shortUrl(url);
+      $("join-url").href = url;
+      $("join-url").title = url;
+      $("join-qr").src = "/api/qr.svg?text=" + encodeURIComponent(url);
+    }
+    box.classList.remove("hidden");
+  } catch (e) {
+    box.classList.add("hidden");
+  }
+}
+
+/* короткое представление ссылки: схему и код стола не показываем — код виден рядом */
+function shortUrl(url) {
+  return String(url).replace(/^https?:\/\//, "").replace(/\/#room=.*$/, "");
+}
+
+/* окно «Подключить игрока»: QR-код и ссылка (открывается по тапу на код стола) */
+async function openJoinModal() {
+  const modal = $("join-modal");
+  if (!modal) return;
+  $("jm-code").textContent = room ? room.id : (curRoom || "");
+  $("jm-url").textContent = "определяем адрес…";
+  $("jm-url").removeAttribute("href");
+  $("jm-qr").removeAttribute("src");
+  modal.classList.remove("hidden");
+  try {
+    const url = await joinLink();
+    if (!url) {
+      $("jm-url").textContent = "Не удалось определить адрес в сети — подключите устройство к Wi-Fi или включите точку доступа.";
+      return;
+    }
+    $("jm-url").textContent = shortUrl(url);
+    $("jm-url").href = url;
+    $("jm-url").title = url;
+    $("jm-qr").src = "/api/qr.svg?text=" + encodeURIComponent(url);
+  } catch (e) {
+    $("jm-url").textContent = "Не удалось получить адрес сервера.";
+  }
+}
 
 /* ============================ связь ============================ */
 function connect() {
@@ -62,7 +133,7 @@ function connect() {
 
   ws.onopen = () => {
     if (curRoom && myToken) send({ type: "join_room", room: curRoom, token: myToken, name: playerName() });
-    else setMenuMsg("");
+    else if (!hashHint) setMenuMsg("");
   };
   ws.onmessage = (ev) => { try { handle(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
   ws.onclose = () => {
@@ -101,6 +172,62 @@ function handle(msg) {
       }
       break;
     case "state":
+      queueState(msg);
+      break;
+    case "game_over":
+      renderResult(msg); break;
+    case "chat":
+      appendChat(msg); break;
+    case "notice":
+      /* системное уведомление (например, место передано боту) */
+      setStatus(msg.message); setMenuMsg(msg.message);
+      appendChat({ type: "chat", name: "Система", text: msg.message });
+      break;
+    case "error":
+      setStatus(msg.message); setMenuMsg(msg.message);
+      if (msg.message.includes("Комната не найдена") || msg.message.includes("нельзя")) {
+        localStorage.removeItem(ROOM_KEY); localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(ROOMNAME_KEY);
+        curRoom = null; myToken = null; roomName = null; room = null; state = null;
+        showScreen("menu");
+      }
+      break;
+    case "pong": break;
+  }
+}
+
+/* Состояния приходят на каждое действие, в том числе ботов. Если применять их сразу,
+   ответ бота прилетает, пока карта ещё летит на стол, — анимации накладываются.
+   Поэтому состояния выстраиваются в очередь: следующее применяется, когда сцена
+   закончила анимацию (плюс короткая пауза, чтобы глаз успел увидеть результат). */
+let stateQueue = [];
+let stateBusy = false;
+
+function queueState(msg) {
+  stateQueue.push(msg);
+  if (stateQueue.length > 4) stateQueue.splice(0, stateQueue.length - 4);
+  pumpStates();
+}
+
+function pumpStates() {
+  if (stateBusy || !stateQueue.length) return;
+  stateBusy = true;
+  applyState(stateQueue.shift());
+  whenSceneIdle(() => { stateBusy = false; pumpStates(); });
+}
+
+function whenSceneIdle(fn) {
+  const eng = sceneEngine();
+  const t0 = performance.now();
+  const step = () => {
+    const now = performance.now();
+    if ((!eng.busy() && now - t0 >= 90) || now - t0 > 1200) { fn(); return; }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function applyState(msg) {
       state = msg;
       /* выброшенные карты не должны оставаться в выборе: после каждой отбитой
          ход подкидывания возвращается, а карта из руки уже ушла */
@@ -123,27 +250,6 @@ function handle(msg) {
       if (seenRounds >= 0 && rr.length > seenRounds && !state.finished) showRoundEnd(rr[rr.length - 1]);
       seenRounds = rr.length;
       updateBreakUi();
-      break;
-    case "game_over":
-      renderResult(msg); break;
-    case "chat":
-      appendChat(msg); break;
-    case "notice":
-      /* системное уведомление (например, место передано боту) */
-      setStatus(msg.message); setMenuMsg(msg.message);
-      appendChat({ type: "chat", name: "Система", text: msg.message });
-      break;
-    case "error":
-      setStatus(msg.message); setMenuMsg(msg.message);
-      if (msg.message.includes("Комната не найдена") || msg.message.includes("нельзя")) {
-        localStorage.removeItem(ROOM_KEY); localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(ROOMNAME_KEY);
-        curRoom = null; myToken = null; roomName = null; room = null; state = null;
-        showScreen("menu");
-      }
-      break;
-    case "pong": break;
-  }
 }
 
 /* ============================ экраны ============================ */
@@ -168,7 +274,6 @@ function renderRoom() {
   $("result").classList.add("hidden");
   $("score").classList.add("hidden");
   $("round-end").classList.add("hidden");
-  $("seatring").innerHTML = "";
 
   const s = room.settings;
   $("s-deck").value = s.deck_size; $("s-decks").value = s.num_decks;
@@ -178,10 +283,12 @@ function renderRoom() {
   const host = room.players.find((p) => p.is_host);
   const iAmHost = host && host.sid === mySid;
   $("lobby-hint").textContent = iAmHost ? "(вы ведущий)" : "";
-  $("addbot").disabled = !iAmHost;
+  /* восьмеро — предел: девятое место сервер всё равно не даст занять */
+  $("addbot").disabled = !iAmHost || room.players.length >= MAX_SEATS;
   $("start").disabled = !iAmHost || room.players.length < 2;
   document.querySelectorAll(".settings-grid input, .settings-grid select").forEach((el) => (el.disabled = !iAmHost));
 
+  updateJoinBox();
   const box = $("seats");
   box.innerHTML = "";
   room.players.forEach((p) => {
@@ -214,11 +321,41 @@ function renderRoom() {
   $("log").innerHTML = "";
 }
 
+function nameOf(i) {
+  const p = state && state.players ? state.players[i] : null;
+  return p ? p.name : "игрок";
+}
+
+function statusLine() {
+  if (!state) return "";
+  if (state.finished) return "Партия окончена";
+  const myTurn = state.current === state.you;
+  if (state.phase === "break") {
+    const wait = state.waiting || [];
+    return wait.length
+      ? "Кон окончен. Следующий — после подтверждения: " + wait.join(", ")
+      : "Кон окончен";
+  }
+  if (state.phase === "attack") return myTurn ? "Ваш заход: выберите карту" : "Заходит " + nameOf(state.attacker);
+  if (state.phase === "defend") return myTurn ? "Отбивайтесь или берите карты" : nameOf(state.defender) + " отбивается";
+  if (state.phase === "throw") return myTurn ? "Подкидывайте карты или жмите «Пас»" : "Подкидывает " + nameOf(state.current);
+  if (state.phase === "over") return "Ход окончен";
+  return "";
+}
+
 function tag(text, cls) {
   const s = document.createElement("span");
   s.className = "tag " + (cls || "");
   s.textContent = "· " + text;
   return s;
+}
+
+/* какая карта стола сейчас цель защиты: выбранная игроком или первая непокрытая */
+function currentTarget() {
+  if (!state || state.phase !== "defend") return null;
+  const open = state.table.filter((s) => !s.defense).map((s) => s.attack.id);
+  if (!open.length) return null;
+  return open.includes(target) ? target : open[0];
 }
 
 /* ============================ анимации карт ============================ */
@@ -234,102 +371,14 @@ function boxOf(el) {
            w: Math.max(1, el.offsetWidth * (STAGE_SCALE || 1)) };
 }
 
-function cardRects() {
-  const map = new Map();
-  document.querySelectorAll("img[data-id]").forEach((el) => {
-    if (el.closest("#deck-pile")) return;   /* у козыря своя трансформация (поворот) */
-    const box = boxOf(el);
-    if (box) map.set(el.dataset.id, box);
-  });
-  return map;
-}
-
-/* откуда карта прилетела: из колоды или из места того, кто её выложил */
-function sourceBox(el) {
-  if (el.closest("#table")) {
-    /* автор карты: заход — атакующий, подкидывание — тот, кто подкинул.
-       Сервер присылает его в поле by; иначе падаем на атакующего/защищающегося. */
-    const raw = el.dataset.by;
-    const known = raw !== undefined && raw !== "";
-    const seat = known ? Number(raw)
-      : el.classList.contains("card-def") ? state.defender : state.attacker;
-    if (seat != null && !Number.isNaN(seat)) {
-      const r = boxOf(document.querySelector(`#seatring .pseat[data-i="${seat}"]`));
-      if (r) return r;
-    }
-  }
-  return boxOf($("deck-pile")) || boxOf($("deck-zone"));
-}
-
-/* Карта ложится на сукно: пока она летит, её пара уходит под остальные пары,
-   чтобы кроющая карта не перекрывала уже отбитые карты соседей. Внутри своей
-   пары она остаётся поверх карты атаки. */
-function liftUnderPair(pair) {
-  const table = $("table");
-  if (!table) return;
-  [...table.children].forEach((p) => { p.style.zIndex = p === pair ? "1" : "2"; });
-}
-
-function dropPairLift() {
-  if (document.querySelector("#table img.flying")) return;   /* ещё летят другие */
-  const table = $("table");
-  if (!table) return;
-  [...table.children].forEach((p) => { p.style.zIndex = ""; });
-}
-
-/* Полёт считается синхронно, в той же задаче, где обновлён DOM: если отложить
-   запуск хотя бы на кадр, браузер успевает показать карту на новом месте, и
-   вместо полёта видно «моргание» (карта сразу на столе, потом прыжок назад). */
-function animateCards(before) {
-  /* прошлые полёты снимаем, чтобы замерить чистую раскладку нового состояния */
-  document.getAnimations().forEach((a) => { if (a.durakFlight) a.cancel(); });
-  if (REDUCED_MOTION) return;
-  const k = STAGE_SCALE || 1;
-  let fresh = 0;
-  document.querySelectorAll("img[data-id]").forEach((el) => {
-    if (el.closest("#deck-pile")) return;
-    const now = boxOf(el);
-    if (!now) return;
-    const prev = before.get(el.dataset.id);
-    let from = null, delay = 0;
-    if (prev) {
-      const dx = prev.cx - now.cx, dy = prev.cy - now.cy;
-      if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(prev.w / now.w - 1) < 0.02) return;
-      from = { box: prev, o: 1 };
-    } else {
-      /* карты на экране не было: она приходит из колоды или от игрока */
-      const src = sourceBox(el);
-      if (!src) return;
-      if (el.closest("#table")) fresh += 1;
-      from = { box: src, o: 0 };
-      delay = el.closest("#table") ? 0 : Math.min(260, fresh * 45);
-    }
-    const rot = el.classList.contains("card-def") ? " rotate(12deg)" : "";
-    const pair = el.closest("#table .pair");
-    el.classList.add("flying");
-    if (pair) liftUnderPair(pair);
-    const a = el.animate([
-      { transform: `translate(${((from.box.cx - now.cx) / k).toFixed(1)}px, ` +
-                   `${((from.box.cy - now.cy) / k).toFixed(1)}px) ` +
-                   `scale(${(from.box.w / now.w).toFixed(3)}) rotate(0deg)`,
-        opacity: from.o },
-      { transform: `rotate(0deg)` + rot, opacity: 1 },
-    ], { duration: prev ? 280 : 380, delay, easing: "cubic-bezier(.22,.75,.3,1)",
-         fill: "backwards" });
-    a.durakFlight = true;
-    a.onfinish = a.oncancel = () => {
-      el.classList.remove("flying");
-      dropPairLift();
-    };
-  });
-}
 
 /* ============================ игра ============================ */
 function renderState() {
-  /* где карты видны сейчас (в том числе посреди полёта) — оттуда и полетят */
-  const before = cardRects();
   $("lobby").classList.add("hidden");
   $("board").classList.remove("hidden");
+  /* размеры окна и производные прямоугольники — до отрисовки объектов */
+  computeGeo();
+  applyGeo();
   $("score-btn").classList.remove("hidden");
   ["round-info", "trump-pill", "deck-pill"].forEach((id) => $(id).classList.remove("hidden"));
   lastPlayers = state.players;
@@ -340,16 +389,14 @@ function renderState() {
   if (code) { rc.textContent = "код: " + code; rc.classList.remove("hidden"); }
   else { rc.textContent = ""; rc.classList.add("hidden"); }
   $("round-info").textContent = `Кон ${state.round_no}/${state.num_rounds}`;
-  $("trump-pill").innerHTML = "Козырь: " + suitSpan(state.trump);
+  $("trump-pill").innerHTML = "Козырь: " + suitSpan(state.trump) +
+    (state.trump_card ? rankRu(state.trump_card.rank) : "");
   $("deck-pill").textContent = `В колоде: ${state.deck_count}`;
 
-  renderSeats();
-  renderDeck();
-  renderTable();
-  renderHand();
+  renderScene();
   renderActions();
+  setStatus(statusLine());
   renderLog();
-  animateCards(before);
 }
 
 /* ---- кто на кого ходит: короткая стрелка между соседними местами ---- */
@@ -357,278 +404,518 @@ function rayExit(hw, hh, ux, uy) {
   return Math.min(hw / Math.max(Math.abs(ux), 1e-6), hh / Math.max(Math.abs(uy), 1e-6));
 }
 
-/* подгоняем сцену под окно: игра масштабируется целиком */
+/* подгоняем сцену под окно: на широком экране игра масштабируется целиком,
+   на узком — сцена занимает экран как есть, а раскладка перестраивается */
 function fitStage() {
-  const s = Math.min(window.innerWidth / STAGE_W, window.innerHeight / STAGE_H);
-  STAGE_SCALE = s > 0 ? s : 1;
+  /* сцену больше не масштабируем: раскладка считается в реальных пикселях окна,
+     поэтому текст и карты всегда одного размера на любом экране */
   const stage = $("stage");
-  if (stage) stage.style.transform = `scale(${STAGE_SCALE.toFixed(4)})`;
-  requestAnimationFrame(renderPairline);
+  STAGE_SCALE = 1;
+  document.body.classList.toggle("mobile", MOBILE_MQ.matches);
+  if (stage) stage.style.transform = "none";
+  if (state && !$("board").classList.contains("hidden")) {
+    computeGeo();
+    applyGeo();
+  }
+  if (state && !$("board").classList.contains("hidden")) renderScene();
 }
 
-function renderPairline() {
-  const svg = $("pairline");
-  if (!svg) return;
-  svg.innerHTML = "";
+function onLayoutModeChange() {
+  /* ширина перешла через порог или сменился тип указателя: раскладка другая,
+     поэтому перерисовываем текущий экран заново */
+  fitStage();
+  applyTopbarLabels();
+  /* на телефоне журнал по умолчанию свёрнут (лист снизу закрывал бы руку),
+     но выбор игрока не перебиваем */
+  if (MOBILE_MQ.matches && !sideTouched) applySide(true);
+  if (state) renderState();
+  else if (room) renderRoom();
+}
+
+/* кодекс в PDF: в Android-приложении ссылки не нужны */
+function applyPlatform() {
+  document.body.classList.toggle("android", IS_ANDROID);
+  if (!IS_ANDROID) return;
+  document.querySelectorAll("a.pdf-link").forEach((a) => a.classList.add("hidden"));
+}
+applyPlatform();
+
+/* журнал/чат можно свернуть: остаётся узкая полоска с кнопкой */
+let sideTouched = false;
+function applySide(hidden) {
+  $("game").classList.toggle("journal-hidden", hidden);
+  $("side-toggle").textContent = hidden ? "Журнал" : "⟩";
+  $("side-toggle").title = hidden ? "Показать журнал и чат" : "Свернуть панель";
+  const jb = $("journal-open");
+  if (jb) {
+    jb.classList.toggle("active", !hidden);
+    jb.setAttribute("aria-pressed", hidden ? "false" : "true");
+  }
+}
+
+/* на телефоне в шапке нет места для длинной подписи */
+function applyTopbarLabels() {
+  $("score-btn").textContent = MOBILE_MQ.matches ? "Счёт" : "Таблица счёта";
+}
+
+/* ====================== геометрия сцены ======================
+   Вся раскладка считается здесь, в пикселях окна, и больше нигде.
+   CSS не решает, где стоят карты и места: он только описывает вид объектов. */
+const GEO = {
+  w: 0, h: 0, cw: 0, ch: 0, touch: false, gap: 8,
+  statusH: 26, labelH: 16, actionsH: 42, handH: 200, ringH: 400,
+  deckW: 80, landscape: false, seats: [], seatW: 158, seatH: 92, handW: 0,
+  zone: { x: 0, y: 0, w: 0, h: 0 },
+};
+
+function cardMetrics() {
+  const W = GEO.w, H = GEO.h;
+  if (!GEO.touch) {
+    /* десктоп: карта растёт с окном, но в разумных пределах */
+    GEO.cw = Math.round(Math.min(98, Math.max(62, window.innerWidth / 14.5)));
+  } else if (GEO.landscape) {
+    /* телефон боком: по высоте окна, чтобы рука и стол влезли по вертикали */
+    GEO.cw = Math.round(Math.min(58, Math.max(38, H * 0.085)));
+  } else if (W >= 700) {
+    GEO.cw = Math.round(Math.min(104, Math.max(72, W * 0.079)));
+  } else {
+    GEO.cw = Math.round(Math.min(64, Math.max(44, W * 0.138)));
+  }
+  /* низкий экран (планшет боком): карта упирается в высоту, иначе не хватает
+     места ни столу, ни местам игроков */
+  if (GEO.touch && H < 700) GEO.cw = Math.min(GEO.cw, Math.round(H * 0.13));
+  GEO.ch = Math.round(GEO.cw * 1.5);
+}
+
+function computeGeo() {
+  const board = $("board");
+  const W = Math.max(240, board.clientWidth || window.innerWidth);
+  const H = Math.max(200, board.clientHeight || window.innerHeight);
+  GEO.w = W;
+  GEO.h = H;
+  GEO.touch = MOBILE_MQ.matches || (navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) < 900);
+  GEO.landscape = GEO.touch && window.innerHeight <= 560;
+  cardMetrics();
+  GEO.gap = GEO.landscape
+    ? Math.round(Math.min(8, Math.max(4, W * 0.01)))
+    : Math.round(Math.min(12, Math.max(6, W * 0.012)));
+  /* на низком экране (телефон боком) статус — одна короткая строка вместо
+     двух: так кольцу достаётся высота и стол не наезжает на место соперника */
+  GEO.statusH = GEO.landscape ? 18 : (GEO.touch ? 30 : 26);
+  GEO.labelH = GEO.landscape ? 0 : 16;
+  /* на телефоне и планшете боком кнопки уходят столбиком вправо: так рука и стол
+     получают высоту, а кнопки остаются под большим пальцем */
+  GEO.sideActions = GEO.touch && (GEO.landscape || W > H);
+  GEO.actionsH = GEO.sideActions ? 0 : (GEO.touch ? 46 : 42);
+  GEO.deckW = Math.round(GEO.cw * (GEO.sideActions ? 0.75 : 0.9));
+  /* под картой козыря рисуется отдельная планка с зазором — место под неё
+     резервируется в полосе руки, иначе на телефоне она лезет на кнопки */
+  GEO.barGap = Math.max(5, Math.min(9, Math.round(GEO.ch * 0.07)));
+  GEO.handH = GEO.labelH + GEO.ch + GEO.barGap + 5 + GEO.gap * (GEO.landscape ? 1 : 2) + GEO.actionsH;
+  GEO.ringH = Math.max(140, H - GEO.statusH - GEO.handH - GEO.gap * 3);
+
+  /* постоянная зона столешницы: места игроков ставятся вокруг неё и не ездят
+     от того, сколько карт легло на стол в этом ходу */
+  GEO.seatH = GEO.touch
+    ? Math.round(Math.max(48, Math.min(86, (GEO.ringH - GEO.ch - 24) / 2)))
+    : 92;
+  /* столешница: по ширине — до четырёх пар в ряд (за ход на стол ложится
+     не больше карт, чем было в руке защищающегося), по высоте — один ряд пар */
+  const zoneW = Math.min(Math.round(W * 0.86), Math.round(GEO.cw * 6.2));
+  const zoneH = Math.max(GEO.ch, Math.min(Math.round(GEO.ch * 1.32), GEO.ringH - GEO.seatH * 2 - 14));
+  GEO.zone = { x: Math.round((W - zoneW) / 2), y: Math.round(GEO.ringH / 2 - zoneH / 2), w: zoneW, h: zoneH };
+  GEO.seatW = GEO.touch
+    ? Math.round(Math.min(GEO.sideActions ? 132 : 150, Math.max(84, W * (GEO.sideActions ? 0.12 : 0.2))))
+    : 158;
+}
+
+/* места по кругу: своё — внизу, дальше по часовой стрелке */
+function layoutSeats(n, you) {
+  const W = GEO.w, H = GEO.ringH;
+  const sw = n > 6 ? Math.round(GEO.seatW * 0.88) : GEO.seatW;
+  const sh = GEO.seatH;
+  const rx = Math.max(sw / 2 + 2, W / 2 - sw / 2 - 4);
+  const ry = Math.max(sh / 2 + 2, H / 2 - sh / 2 - 4);
+  const cx = W / 2, cy = H / 2;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const th = Math.PI / 2 + (2 * Math.PI * (((i - you) % n + n) % n)) / n;
+    out.push({
+      x: Math.round(cx + rx * Math.cos(th)),
+      y: Math.round(cy + ry * Math.sin(th)),
+      w: sw, h: sh,
+    });
+  }
+  GEO.seats = out;
+  GEO.seatW = sw;
+  return out;
+}
+
+/* карты на столе: ряды пар внутри зоны, размер карты тот же, что в руке */
+function tablePlace(n) {
+  const z = GEO.zone;
+  /* зазор между парами: карта защиты повёрнута и выступает за габарит,
+     иначе её угол вылезает из-под соседней пары белым пятном */
+  const gapX = Math.round(Math.min(Math.max(GEO.cw * 0.5, 14), 46));
+  const gapY = Math.round(GEO.ch * 0.08);
+  let pw = GEO.cw, ph = GEO.ch;
+  const pairH = (h) => h + Math.round(h * 0.16);
+
+  /* сколько пар влезает в ряд; если не все — второй ряд должен поместиться
+     по высоте целиком, иначе карты стола пропорционально уменьшаются.
+     Раньше ряды налезали друг на друга: новые пары рисовались поверх старых. */
+  let perRow = Math.max(1, Math.floor((z.w + gapX) / (pw + gapX)));
+  let rows = Math.max(1, Math.ceil(n / perRow));
+  if (rows > 1) {
+    const need = rows * pairH(ph) + (rows - 1) * gapY;
+    if (need > z.h) {
+      const k = Math.max(0.6, (z.h - (rows - 1) * gapY) / (rows * pairH(ph)));
+      pw = Math.round(pw * k);
+      ph = Math.round(ph * k);
+      perRow = Math.max(1, Math.floor((z.w + gapX) / (pw + gapX)));
+      rows = Math.max(1, Math.ceil(n / perRow));
+    }
+  }
+
+  const rowStep = pairH(ph) + gapY;
+  const totalH = pairH(ph) + rowStep * (rows - 1);
+  const y0 = Math.round(z.y + Math.max(0, (z.h - totalH) / 2));
+  const pos = [];
+  for (let i = 0; i < n; i++) {
+    const row = Math.floor(i / perRow);
+    const col = i % perRow;
+    const inRow = Math.min(perRow, n - row * perRow);
+    const rowW = inRow * pw + (inRow - 1) * gapX;
+    pos.push({
+      x: Math.round(z.x + (z.w - rowW) / 2 + col * (pw + gapX)),
+      y: Math.round(y0 + row * rowStep),
+    });
+  }
+  return { pos, pw, ph, rows, perRow };
+}
+
+/* положения контейнеров интерфейса — тоже абсолютные, от одной сетки */
+function applyGeo() {
+  const P = (v) => v.toFixed(1) + "px";
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty("--card-w", GEO.cw + "px");
+  rootStyle.setProperty("--card-h", GEO.ch + "px");
+  /* старые контейнеры раскладки движку не нужны: сцену рисуют его слои */
+  ["ring", "center", "table-wrap", "table", "seatring", "pairline", "hand", "deck-zone", "flylayer"]
+    .forEach((id) => { const el = $(id); if (el) el.style.display = "none"; });
+  const statusTop = GEO.ringH + GEO.gap;
+  const rowTop = statusTop + GEO.statusH + GEO.gap;
+  $("status").style.cssText = "position:absolute;left:0;top:" + P(statusTop) +
+    ";width:" + P(GEO.w) + ";height:" + P(GEO.statusH) + ";margin:0;padding:0 10px";
+  $("hand-row").style.cssText = "position:absolute;left:0;top:" + P(rowTop) +
+    ";width:" + P(GEO.w) + ";height:" + P(GEO.handH) + ";display:block";
+  $("hand-label").style.cssText = "position:absolute;left:10px;top:0;height:" + P(GEO.labelH) +
+    ";line-height:" + P(GEO.labelH) + ";margin:0;display:" + (GEO.labelH ? "block" : "none");
+  const actionsW = GEO.sideActions ? Math.min(170, Math.round(GEO.w * 0.24)) : 0;
+  GEO.handW = Math.max(GEO.cw + 10, GEO.w - GEO.deckW - 16 - actionsW);
+  if (GEO.sideActions) {
+    $("actions").style.cssText = "position:absolute;left:" + P(GEO.w - actionsW - 4) + ";top:0" +
+      ";width:" + P(actionsW) + ";height:" + P(GEO.handH) +
+      ";display:flex;flex-direction:column;gap:8px;align-items:stretch;justify-content:flex-end;" +
+      "padding-bottom:2px";
+  } else {
+    $("actions").style.cssText = "position:absolute;left:0;bottom:0;width:" + P(GEO.w) +
+      ";height:" + P(GEO.actionsH) + ";display:flex;gap:6px;align-items:center;justify-content:center";
+  }
+  sceneEngine();
+}
+
+/* ======================= сцена на движке =======================
+   Игра описывает сцену объектами, движок ставит их по абсолютным координатам,
+   анимирует перемещения и разбирает нажатия. Карта имеет постоянный id, поэтому
+   переход «рука → стол → отбой» — это тот же объект с новыми координатами:
+   полёт, z-порядок и перестроение руки получаются сами, без ручных копий. */
+let ENGINE = null;
+
+function sceneEngine() {
+  if (!ENGINE) {
+    ENGINE = new Engine($("board"));
+    /* порядок: сукно (фон) -> рисунки на сукне (стрелки) -> карты -> плашки мест */
+    ENGINE.layer("marks", 2);
+    ENGINE.layer("seats", 4);
+    ENGINE.layer("cards", 5);
+  }
+  return ENGINE;
+}
+
+/* ---- место игрока: сложный блок, пересобирается только при смене содержимого ---- */
+const seatEls = new Map();
+
+function seatSignature(p, i) {
+  return [p.name, p.hand_count, p.bita_count, p.score, p.is_bot, p.connected, p.in_kon,
+    i === state.you, i === state.current, i === state.attacker, i === state.defender,
+    i === state.took, i === state.thrower,
+    state.finished, state.phase].join("|");
+}
+
+function seatElement(p, i) {
+  const sig = seatSignature(p, i);
+  const cached = seatEls.get(i);
+  if (cached && cached.sig === sig) return cached.el;
+
+  const d = document.createElement("div");
+  d.className = "pseat";
+  d.dataset.i = String(i);
+  if (i === state.you) d.classList.add("me");
+  if (i === state.current && !state.finished) d.classList.add("turn");
+  const inPlay = !state.finished && state.phase !== "break";
+  /* цветной абрис: красный — атакует, зелёный — защищается,
+     синий — подкидывает (временно, пока у него право подкида),
+     серый — в прошлом ходу взял карты и пропустил ход */
+  if (i === state.attacker && inPlay) d.classList.add("atk");
+  else if (i === state.defender && inPlay) d.classList.add("def");
+  else if (i === state.thrower && inPlay) d.classList.add("thr");
+  else if (i === state.took && inPlay) d.classList.add("took");
+  if (!p.in_kon) d.classList.add("out");
+
+  const name = document.createElement("div");
+  name.className = "pname";
+  name.textContent = p.name + (i === state.you ? " (вы)" : "");
+  d.appendChild(name);
+
+  const meta = document.createElement("div");
+  meta.className = "pmeta";
+  meta.textContent = isMobile()
+    ? `${p.hand_count} карт · ${p.bita_count} очк.`
+    : `карт: ${p.hand_count} · отбой: ${p.bita_count} очк.`;
+  d.appendChild(meta);
+  const meta2 = document.createElement("div");
+  meta2.className = "pmeta";
+  meta2.textContent = `счёт: ${p.score} очк.`;
+  d.appendChild(meta2);
+
+  const bd = document.createElement("div");
+  if (!p.in_kon) bd.appendChild(tag("вышел из кона"));
+  if (i === state.attacker && p.in_kon && inPlay) bd.appendChild(tag("заходит", "atk"));
+  else if (i === state.defender && p.in_kon && inPlay) bd.appendChild(tag("защищается", "def"));
+  else if (i === state.thrower && p.in_kon && inPlay) bd.appendChild(tag("подкидывает", "thr"));
+  else if (i === state.took && p.in_kon && inPlay) bd.appendChild(tag("взял карты", "took"));
+  const role = i === state.attacker || i === state.defender ||
+    i === state.took || i === state.thrower;
+  if (p.is_bot && !role) bd.appendChild(tag("бот"));
+  if (!p.connected) bd.appendChild(tag("офлайн"));
+  if (bd.children.length) d.appendChild(bd);
+
+  if (i !== state.you) {
+    const fan = document.createElement("div");
+    fan.className = "fan";
+    const shown = Math.min(p.hand_count, 8);
+    for (let k = 0; k < shown; k++) {
+      const img = document.createElement("img");
+      img.src = "/static/cards/back.svg";
+      img.alt = "";
+      fan.appendChild(img);
+    }
+    if (p.hand_count > shown) {
+      const c = document.createElement("span");
+      c.className = "cnt";
+      c.textContent = "×" + p.hand_count;
+      fan.appendChild(c);
+    }
+    d.appendChild(fan);
+  }
+  seatEls.set(i, { sig, el: d });
+  return d;
+}
+
+/* ---- стрелка захода: рисуется в объекте-сцене, координаты мест уже известны ---- */
+function drawArrow(svg) {
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
   if (!state || state.finished) return;
   const ai = state.attacker, di = state.defender;
   if (ai == null || di == null || ai === di) return;
-  const ringRect = $("ring").getBoundingClientRect();
-  /* координаты внутри сцены: она может быть отмасштабирована целиком, поэтому делим на масштаб */
-  const k = STAGE_SCALE || 1;
-  const box = (el) => {
-    const b = el.getBoundingClientRect();
-    return { left: (b.left - ringRect.left) / k, top: (b.top - ringRect.top) / k,
-             width: b.width / k, height: b.height / k };
-  };
-  const ring = { left: 0, top: 0, width: ringRect.width / k, height: ringRect.height / k };
-  const ea = document.querySelector(`#seatring .pseat[data-i="${ai}"]`);
-  const ed = document.querySelector(`#seatring .pseat[data-i="${di}"]`);
-  if (!ea || !ed) return;
-  const ra = box(ea), rd = box(ed);
-  const C = { x: ring.width / 2, y: ring.height / 2 };
-  const A = { x: ra.left - ring.left + ra.width / 2, y: ra.top - ring.top + ra.height / 2 };
-  const D = { x: rd.left - ring.left + rd.width / 2, y: rd.top - ring.top + rd.height / 2 };
+  /* на двоих стрелка не нужна: соперник один, его роль видна в плашке */
+  if ((state.players || []).length <= 2) return;
+  const sa = GEO.seats[ai], sd = GEO.seats[di];
+  if (!sa || !sd) return;
+  const A = { x: sa.x, y: sa.y }, D = { x: sd.x, y: sd.y };
   const dist = Math.hypot(D.x - A.x, D.y - A.y) || 1;
   const ux = (D.x - A.x) / dist, uy = (D.y - A.y) / dist;
-  const f = (pt) => pt.x.toFixed(1) + " " + pt.y.toFixed(1);
-
-  /* прямая широкая стрелка по центру промежутка между местами: ничего лишнего не рисуем */
-  const tA = rayExit(ra.width / 2, ra.height / 2, ux, uy) + 3;
-  const tD = rayExit(rd.width / 2, rd.height / 2, -ux, -uy) + 3;
+  /* линия начинается у края своего места и заканчивается у края чужого */
+  /* отступ от плашек маленький: у соседних мест просвет всего ~25 px,
+     и стрелка должна занимать его почти целиком, иначе читается точкой */
+  const tA = rayExit(sa.w / 2, sa.h / 2, ux, uy) + 3;
+  const tD = rayExit(sd.w / 2, sd.h / 2, -ux, -uy) + 3;
   const p1 = { x: A.x + ux * tA, y: A.y + uy * tA };
   const p2 = { x: D.x - ux * tD, y: D.y - uy * tD };
-  const gap = Math.max(14, Math.hypot(p2.x - p1.x, p2.y - p1.y));
-  const L = Math.max(18, Math.min(150, gap - 18));
-  const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
-  const nx = -uy, ny = ux;
-  const w = Math.max(7, Math.min(15, L * 0.14));       /* полуширина древка */
-  const hl = Math.max(18, Math.min(48, L * 0.42));     /* длина наконечника */
-  const hw = w * 1.95;                                  /* полуширина наконечника */
-  /* стрелка нарисована на сукне и не двигается: карты стола просто лежат поверх неё */
-  const tip = { x: mx + ux * L / 2, y: my + uy * L / 2 };
-  const tail = { x: mx - ux * L / 2, y: my - uy * L / 2 };
-  /* силуэт: широкое древко и крупный наконечник */
-  const P = (lx, ly) => ({ x: tail.x + ux * lx + nx * ly, y: tail.y + uy * lx + ny * ly });
-  const pts = [P(0, -w), P(L - hl, -w), P(L - hl, -hw), P(L, 0), P(L - hl, hw), P(L - hl, w), P(0, w)];
-  const d = `M ${pts.map(f).join(" L ")} Z`;
+  const gapPre = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  if (gapPre < 14) return;
 
-  const NS = "http://www.w3.org/2000/svg";
-  const add = (tag, attrs) => {
-    const el = document.createElementNS(NS, tag);
-    for (const k in attrs) el.setAttribute(k, attrs[k]);
+  const zone = GEO.zone;
+  const inZone = (x, y) => x > zone.x - 6 && x < zone.x + zone.w + 6 &&
+                           y > zone.y - 6 && y < zone.y + zone.h + 6;
+  const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+  /* у соседних мест плашки почти соприкасаются: точку стрелки подталкиваем
+     к центру стола, пока она не перестанет задевать плашки (та же середина
+     между игроками, только сдвинутая внутрь кольца) */
+  const need = Math.hypot(GEO.seatW, GEO.seatH) / 2 + 6;
+  const ccx = GEO.w / 2, ccy = GEO.ringH / 2;
+  let ax = mid.x, ay = mid.y;
+  for (let i = 0; i < 14; i++) {
+    const far = (sa && Math.hypot(ax - sa.x, ay - sa.y) >= need) &&
+                (sd && Math.hypot(ax - sd.x, ay - sd.y) >= need);
+    if (far) break;
+    const vx = ccx - ax, vy = ccy - ay;
+    const vl = Math.hypot(vx, vy) || 1;
+    ax += (vx / vl) * 4;
+    ay += (vy / vl) * 4;
+  }
+
+  const pts = [];
+  const dir = { x: ux, y: uy };
+  /* широкая короткая стрелка, только абрис: длина до 76 px, наконечник
+     почти во всю длину, толщина линии — заметная */
+  const mx = ax, my = ay;
+  const overTable = inZone(mx, my);
+  const gapLen = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  /* длина подгоняется под просвет между местами, чтобы стрелка не уходила
+     под плашки (слой places выше слоя marks) */
+  /* +1/5 к длине и голова поуже (m07656) */
+  const len = Math.min(91, Math.max(19, gapLen));
+  const half = Math.max(7, Math.min(len / 2, gapLen / 2 - 1));
+  pts.push({ x: mx - ux * half, y: my - uy * half },
+           { x: mx + ux * half, y: my + uy * half });
+
+  const tip = pts[pts.length - 1];
+  /* в узкий просвет между соседними местами стрелка не влезает — рисуем уголок */
+  if (gapLen < 46) {
+    const a = Math.min(20, Math.max(9, gapLen * 0.55));
+    const nx0 = -dir.y, ny0 = dir.x;
+    const q = (k) => ({ x: tip.x - dir.x * a + nx0 * k * a, y: tip.y - dir.y * a + ny0 * k * a });
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const pt = (v) => v.x.toFixed(1) + " " + v.y.toFixed(1);
+    path.setAttribute("d", "M " + pt(q(1)) + " L " + pt(tip) + " L " + pt(q(-1)));
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "rgba(255,255,255,.5)");
+    path.setAttribute("stroke-width", String(Math.max(2, Math.round(a * 0.3))));
+    path.setAttribute("stroke-linejoin", "round");
+    path.setAttribute("stroke-linecap", "round");
+    svg.appendChild(path);
+    return;
+  }
+  /* форма как в образце: пустотелый абрис — древко-прямоугольник и широкий
+     треугольный наконечник, толстая равномерная линия */
+  const L = Math.hypot(tip.x - pts[0].x, tip.y - pts[0].y);
+  const hl = Math.round(L * 0.42);      // высота наконечника
+  const hw = Math.round(L * 0.27);      // полуширина наконечника
+  const st = Math.max(2, Math.round(L * 0.117));  // полуширина древка
+  const nx = -dir.y, ny = dir.x;
+  const back = { x: tip.x - dir.x * L, y: tip.y - dir.y * L };
+  const hb = { x: tip.x - dir.x * hl, y: tip.y - dir.y * hl };   // основание головы
+  const P = (b, k) => ({ x: b.x + nx * k, y: b.y + ny * k });
+  const f = (q) => q.x.toFixed(1) + " " + q.y.toFixed(1);
+  const g = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  const corners = [
+    tip,
+    P(hb, hw),
+    P(hb, st),
+    P(back, st),
+    P(back, -st),
+    P(hb, -st),
+    P(hb, -hw),
+  ];
+  g.setAttribute("d", corners.map((q, i) => (i ? "L " : "M ") + f(q)).join(" ") + " Z");
+  const paint = (el, color, width) => {
+    el.setAttribute("fill", "none");
+    el.setAttribute("stroke", color);
+    el.setAttribute("stroke-width", String(width));
+    el.setAttribute("stroke-linejoin", "round");
+    el.setAttribute("stroke-linecap", "round");
     svg.appendChild(el);
   };
-  /* только контур: стрелка как будто прочерчена по сукну, без заливки */
-  let outline = d;
-  if (L < 44) {
-    /* в тесном промежутке между соседними местами стрелка не читается — рисуем «галочку» */
-    const hc = Math.max(7, Math.min(12, L * 0.55));
-    outline = `M ${f(P(0, -hc))} L ${f(P(L * 0.8, 0))} L ${f(P(0, hc))}`;
+  if (overTable) {
+    /* лёгкая тёмная подложка: белый абрис иначе теряется на белых картах */
+    const shadow = g.cloneNode(false);
+    paint(shadow, "rgba(6, 20, 14, .45)", Math.max(3, Math.round(L * 0.05) + 2));
   }
-  add("path", { d: outline, fill: "none", stroke: "#e8bd57", "stroke-width": 2.2,
-                "stroke-linejoin": "round", "stroke-linecap": "round", opacity: 0.95 });
+  paint(g, "rgba(255,255,255,.45)", Math.max(2, Math.round(L * 0.05)));
 }
 
-/* ---- игроки по кругу ---- */
-function seatPositions(n, you) {
-  const pos = [];
-  for (let i = 0; i < n; i++) {
-    const th = (2 * Math.PI * ((i - you + n) % n)) / n;
-    pos[i] = { x: 50 - 42 * Math.sin(th), y: 50 + 36 * Math.cos(th) };
-  }
-  return pos;
-}
+function renderScene() {
+  const eng = sceneEngine();
+  const objs = [];
+  const ids = new Set();
 
-function tagEl(text, cls) {
-  const s = document.createElement("span");
-  s.className = "pbadge" + (cls ? " " + cls : "");
-  s.textContent = text;
-  return s;
-}
+  const add = (o) => { objs.push(o); ids.add(o.id); return o; };
 
-function renderSeats() {
-  const box = $("seatring");
-  box.innerHTML = "";
+  /* места */
   const n = state.players.length;
-  const pos = seatPositions(n, state.you);
+  const seats = layoutSeats(n, state.you);
   state.players.forEach((p, i) => {
-    const d = document.createElement("div");
-    d.className = "pseat";
-    d.dataset.i = String(i);
-    d.style.left = pos[i].x + "%";
-    d.style.top = pos[i].y + "%";
-    if (i === state.you) d.classList.add("me");
-    if (i === state.current && !state.finished) d.classList.add("turn");
-    if (i === state.attacker && !state.finished) d.classList.add("atk");
-    if (i === state.defender && !state.finished) d.classList.add("def");
-    if (!p.in_kon) d.classList.add("out");
-
-    const name = document.createElement("div");
-    name.className = "pname";
-    name.textContent = p.name + (i === state.you ? " (вы)" : "");
-    d.appendChild(name);
-
-    const meta = document.createElement("div");
-    meta.className = "pmeta";
-    meta.textContent = `карт: ${p.hand_count} · отбой: ${p.bita_count} очк.`;
-    d.appendChild(meta);
-    const meta2 = document.createElement("div");
-    meta2.className = "pmeta";
-    meta2.textContent = `счёт: ${p.score} очк.`;
-    d.appendChild(meta2);
-
-    const bd = document.createElement("div");
-    if (!p.in_kon) bd.appendChild(tagEl("вышел из кона"));
-    if (i === state.attacker && p.in_kon && !state.finished) bd.appendChild(tagEl("заходит", "atk"));
-    if (i === state.defender && p.in_kon && !state.finished) bd.appendChild(tagEl("защищается", "def"));
-    if (p.is_bot) bd.appendChild(tagEl("бот"));
-    if (!p.connected) bd.appendChild(tagEl("офлайн"));
-    if (bd.children.length) d.appendChild(bd);
-
-    // рука соперника — рубашками вверх
-    if (i !== state.you) {
-      const fan = document.createElement("div");
-      fan.className = "fan";
-      const shown = Math.min(p.hand_count, 8);
-      for (let k = 0; k < shown; k++) {
-        const img = document.createElement("img");
-        img.src = "/static/cards/back.svg";
-        img.alt = "";
-        fan.appendChild(img);
-      }
-      if (p.hand_count > shown) {
-        const c = document.createElement("span");
-        c.className = "cnt";
-        c.textContent = "×" + p.hand_count;
-        fan.appendChild(c);
-      }
-      d.appendChild(fan);
-    }
-    box.appendChild(d);
+    add({ id: "seat-" + i, kind: "el", el: seatElement(p, i), layer: "seats",
+          x: seats[i].x, y: seats[i].y, anchor: "center", w: GEO.seatW, z: 1 });
   });
-  requestAnimationFrame(renderPairline);
-}
 
-/* ---- колода и козырь ---- */
-function renderDeck() {
-  const pile = $("deck-pile");
-  pile.innerHTML = "";
-  pile.classList.toggle("solo", state.deck_count === 0);
-  if (state.trump_card) pile.appendChild(cardImg(state.trump_card, "trump"));
-  /* толщина стопки пропорциональна числу карт в колоде (одна картинка на карту) */
-  const total = Math.max(1, (state.deck_size || 36) * (state.num_decks || 1));
-  const n = state.deck_count;
-  const thick = 8 * (n / total);             // px при полной колоде — 8
-  const step = n > 1 ? thick / (n - 1) : 0;
-  for (let i = 0; i < n; i++) {
-    const img = document.createElement("img");
-    img.className = "back";
-    img.src = "/static/cards/back.svg";
-    img.alt = "";
-    img.style.transform = `translate(${(i * step).toFixed(2)}px, ${(-i * step).toFixed(2)}px)`;
-    pile.appendChild(img);
+  /* стрелка захода */
+  if (state.attacker != null && state.defender != null && state.attacker !== state.defender) {
+    /* стрелка читается поверх карт: короткие плечи она не задевает, а длинное
+       (двое напротив друг друга) иначе уходило бы под стол */
+    add({ id: "arrow", kind: "svg", layer: "marks", x: 0, y: 0, w: GEO.w, h: GEO.ringH,
+          z: 10, draw: drawArrow });
   }
-  $("deck-zone").classList.toggle("empty", state.deck_count === 0);
-  /* подпись в две строки: так блок колоды узкий и не отнимает место у руки */
-  let label = `Колода: ${state.deck_count}`;
-  if (state.trump_card) {
-    const tc = suitSpan(state.trump) + rankRu(state.trump_card.rank);
-    if (state.deck_count === 0 && state.trump_owner != null) {
-      const o = state.players[state.trump_owner];
-      label = `Козырь: ${tc}<br>у ${escapeHtml(o ? o.name : "?")}`;
-    } else {
-      label = `Козырь: ${tc}<br>Колода: ${state.deck_count}`;
-    }
-  }
-  $("deck-label").innerHTML = label;
-}
 
-/* ---- указатель «кто на кого ходит» ---- */
-
-/* карта захода, которую сейчас отбиваем: явный выбор игрока либо первая неотбитая */
-function currentTarget() {
-  if (!state || state.phase !== "defend") return null;
-  const open = state.table.filter((s) => !s.defense).map((s) => s.attack.id);
-  if (target && open.includes(target)) return target;
-  return open.length ? open[0] : null;
-}
-
-function renderTable() {
-  const box = $("table");
-  box.innerHTML = "";
-  /* стол не переносится: карты ужимаются, когда пар много (до 6) */
-  const slots = state.table.length;
-  const w = slots >= 6 ? 62 : slots >= 5 ? 70 : slots >= 4 ? 78 : 92;
-  box.style.setProperty("--card-w", w + "px");
-  box.style.setProperty("--card-h", Math.round(w * 1.5) + "px");
+  /* стол: карта атаки и карта защиты — отдельные объекты, у каждой свой id */
   const myTurn = state.current === state.you;
   const canTake = myTurn && state.phase === "defend";
   const tgt = currentTarget();
-  state.table.forEach((slot) => {
-    const pair = document.createElement("div");
-    pair.className = "pair";
-    const atk = cardImg(slot.attack, "card-atk");
-    /* кто выложил карту — чтобы анимация летела от его места, а не от атакующего */
-    if (slot.by != null) atk.dataset.by = slot.by;
-    pair.appendChild(atk);
+  const place = tablePlace(state.table.length);
+  /* карта, которой раньше не было на сцене, летит от места того, кто её бросил:
+     у человека она уже нарисована в руке, у бота — в его месте */
+  const seatFrom = (who) => {
+    const st = GEO.seats[who == null ? state.attacker : who];
+    if (!st) return null;
+    return { x: st.x - place.pw / 2, y: st.y - place.ph / 2, w: place.pw, h: place.ph };
+  };
+  state.table.forEach((slot, i) => {
+    const at = place.pos[i];
+    const baseZ = 100 + i * 2;
+    add({ id: "card-" + slot.attack.id, kind: "img", layer: "cards",
+          src: cardFile(slot.attack), x: at.x, y: at.y, w: place.pw, h: place.ph,
+          from: seatFrom(slot.by), z: baseZ, animate: REDUCED_MOTION ? 0 : 300,
+          onClick: canTake && !slot.defense
+            ? () => { target = slot.attack.id; sel.clear(); renderScene(); renderActions(); }
+            : null,
+          className: canTake && tgt === slot.attack.id ? "target" : "" });
     if (slot.defense) {
-      const def = cardImg(slot.defense, "card-def");
-      def.dataset.by = state.defender;
-      pair.appendChild(def);
+      add({ id: "card-" + slot.defense.id, kind: "img", layer: "cards",
+            /* отбивающая карта ложится со сдвигом вниз-вправо: так видны
+               достоинство и масть обеих карт пары */
+            src: cardFile(slot.defense), x: at.x + Math.round(place.pw * 0.26),
+            y: at.y + Math.round(place.ph * 0.14), w: place.pw, h: place.ph, angle: 8,
+            from: seatFrom(state.defender),
+            z: baseZ + 1, animate: REDUCED_MOTION ? 0 : 300 });
     }
-    else {
-      pair.classList.add("uncovered");
-      if (canTake) {
-        pair.onclick = () => { target = slot.attack.id; sel.clear(); renderTable(); renderHand(); renderActions(); };
-      }
+    if (canTake && tgt === slot.attack.id && !slot.defense) {
+      add({ id: "beat-" + slot.attack.id, kind: "text", layer: "cards", text: "Бейте",
+            x: at.x + place.pw / 2, y: Math.max(12, at.y - 6), w: 64, h: 20,
+            anchor: "center", z: 900, cls: "beat-mark" });
     }
-    if (canTake && tgt === slot.attack.id) {
-      pair.classList.add("target");
-      if (canTake && !slot.defense) {
-        const mark = document.createElement("div");
-        mark.className = "beat-mark";
-        mark.textContent = "бейте";
-        pair.appendChild(mark);
-      }
-    }
-    box.appendChild(pair);
   });
-  setStatus(statusLine());
-}
 
-function statusLine() {
-  if (state.finished) return "Партия завершена";
-  const me = state.players[state.you];
-  if (me && me.is_bot) return "Ваше место под управлением бота — ходы делает компьютер";
-  if (state.phase === "break") {
-    const wait = state.waiting || [];
-    return wait.length
-      ? `Кон окончен. Следующий — после подтверждения: ${wait.join(", ")}`
-      : "Кон окончен. Начинаем следующий…";
-  }
-  const p = state.players[state.current];
-  if (!p) return "";
-  const you = state.current === state.you;
-  const phase = state.phase;
-  const act = phase === "attack" ? ["заходите", "заходит"] : phase === "defend" ? ["защищаетесь", "защищается"] : phase === "throw" ? ["подкидываете", "подкидывает"] : ["", ""];
-  const turn = you ? `Ваш ход: вы ${act[0]}` : `${p.name} ${act[1]}`;
-  const a = state.players[state.attacker], d = state.players[state.defender];
-  const duo = a && d && state.attacker !== state.defender ? `${a.name} → ${d.name}` : "";
-  return duo ? `${duo}: ${turn}` : turn;
-}
-
-function renderHand() {
-  const box = $("hand");
-  box.innerHTML = "";
-  const myTurn = state.current === state.you;
-  const phase = state.phase;
-  $("hand-label").textContent = `Ваша рука — ${state.hand.length} карт`;
+  /* рука: карты стоят вплотную, при нехватке места наезжают друг на друга */
+  const list = state.hand.slice().sort(handCompare);
+  const pileW0 = Math.round(GEO.ch * 0.62);
+  const pileH0 = Math.round(GEO.ch * 0.86);
+  const sideW0 = GEO.sideActions ? Math.min(170, Math.round(GEO.w * 0.24)) : 0;
+  /* козырь лежит боком под колодой и выглядывает влево на половину высоты карты */
+  const overhang = Math.round(GEO.ch * 0.5);
+  /* справа от кнопок действий колода не жмётся: в ландшафте там колонка кнопок */
+  const deckX0 = GEO.w - sideW0 - pileW0 - (GEO.sideActions ? 34 : 10);
+  const avail = Math.max(GEO.cw, deckX0 - overhang - GEO.gap * 2 - 8);
+  const step = list.length > 1 ? Math.min(GEO.cw + 5, (avail - GEO.cw) / (list.length - 1)) : 0;
+  const total = GEO.cw + step * Math.max(0, list.length - 1);
+  const x0 = (avail - total) / 2;
+  const handY = GEO.ringH + GEO.gap + GEO.statusH + GEO.gap + GEO.labelH;
   const allowedRanks = allowedSelectRanks();
   const playable = (card) => {
     if (!myTurn) return false;
-    if (phase === "attack" || phase === "throw") return allowedRanks.has(card.rank);
-    if (phase === "defend") {
+    if (state.phase === "attack" || state.phase === "throw") return allowedRanks.has(card.rank);
+    if (state.phase === "defend") {
       const t = currentTarget();
       if (!t) return false;
       const opt = (state.legal.defend.options || []).find((o) => o.attack === t);
@@ -636,37 +923,91 @@ function renderHand() {
     }
     return false;
   };
-  state.hand.slice().sort(handCompare).forEach((card) => {
+  list.forEach((card, i) => {
     const ok = playable(card);
-    const img = cardImg(card);
-    if (sel.has(card.id)) img.classList.add("selected");
-    if (myTurn && !ok) img.classList.add("dim");
-    img.onclick = () => onHandClick(card, ok);
-    const wrap = document.createElement("div");
-    wrap.className = "hcard" + (card.suit === state.trump ? " trump" : "") +
-      (sel.has(card.id) ? " selected" : "");
-    wrap.appendChild(img);
-    box.appendChild(wrap);
+    const isTrump = card.suit === state.trump;
+    const classes = [];
+    if (isTrump) classes.push("trump");
+    if (sel.has(card.id)) classes.push("selected");
+    if (myTurn && !ok) classes.push("dim");
+    const cx = 6 + x0 + i * step;
+    const cy = handY - (sel.has(card.id) ? 12 : 0);
+    add({ id: "card-" + card.id, kind: "img", layer: "cards", src: cardFile(card),
+          x: cx, y: cy,
+          w: GEO.cw, h: GEO.ch, z: 400 + i, angle: 0, animate: REDUCED_MOTION ? 0 : 260,
+          className: classes.join(" "),
+          onClick: () => onHandClick(card, ok) });
+    /* козырь помечается отдельной золотой планкой под картой, с зазором */
+    if (isTrump) {
+      add({ id: "trumpsign-" + card.id, kind: "box", layer: "cards", cls: "trump-bar",
+            x: cx + 6, y: cy + GEO.ch + GEO.barGap, w: GEO.cw - 12, h: 5, z: 399 + i,
+            animate: REDUCED_MOTION ? 0 : 260 });
+    }
   });
-  /* карты не влезли в строку — наезжают друг на друга ровно настолько, насколько нужно.
-     Считаем сразу, без requestAnimationFrame: карта должна получить окончательные
-     координаты до замера полёта, иначе анимация начнётся из «неправильной» точки. */
-  const cards = [...box.children];
-  cards.forEach((c) => { c.style.marginLeft = ""; });
-  box.style.gap = "4px";
-  if (cards.length >= 2) {
-    const gap = 4;
-    const widths = cards.map((c) => c.getBoundingClientRect().width);
-    const total = widths.reduce((s2, w) => s2 + w, 0) + gap * (cards.length - 1);
-    const avail = box.clientWidth;
-    if (total > avail) {
-      box.style.gap = "0px";
-      /* наезд не больше, чем позволяет видеть краешек карты (индекс достоинства) */
-      const maxOverlap = Math.max(10, widths[0] - 16);
-      const overlap = Math.min(maxOverlap, (total - gap * (cards.length - 1) - avail) / (cards.length - 1));
-      cards.forEach((c, i) => { if (i) c.style.marginLeft = `-${overlap.toFixed(1)}px`; });
+
+  /* колода: стопка, счётчик и козырная карта */
+  const pileW = pileW0, pileH = pileH0;
+  const sideW = sideW0;
+  const deckX = deckX0;
+
+  const deckY = handY;
+  /* открытый козырь лежит боком под колодой: из-под стопки виден его левый край */
+  const emptyDeck = state.deck_count <= 0;
+  if (state.trump_card) {
+    add({ id: "trump-card", kind: "img", layer: "cards", src: cardFile(state.trump_card),
+          x: deckX, y: deckY + Math.round(pileH * 0.5),
+          w: GEO.cw, h: GEO.ch, z: 48, angle: 90, anchor: "center",
+          className: "", cls: "", alpha: emptyDeck ? 0.35 : 1 });
+  }
+  /* толщина колоды: несколько рубашек со сдвигом — сколько осталось, столько и «листов» */
+  /* одна карта в колоде — это и есть открытый козырь: рубашку не рисуем вовсе */
+  const thickness = Math.min(pileH * 0.34, Math.max(0, state.deck_count - 1) * 1.0);
+  const layers = state.deck_count <= 0 ? 1
+    : state.deck_count === 1 ? 0
+    : Math.min(16, Math.max(1, Math.round(thickness / 1.4) + 1));
+  const layerStep = layers > 1 ? thickness / (layers - 1) : 0;
+  for (let li = 0; li < layers; li++) {
+    const off = (layers - 1 - li) * layerStep;
+    add({ id: li === layers - 1 ? "deck" : "deck-" + li, kind: "img", layer: "cards",
+          src: "/static/cards/back.svg",
+          x: deckX, y: deckY + off, w: pileW, h: pileH, z: 50 + li,
+          alpha: emptyDeck ? 0.35 : 1 });
+  }
+  const badgeMaxX = GEO.w - sideW - 34;
+  add({ id: "deck-count", kind: "text", layer: "cards", text: String(state.deck_count),
+        x: Math.max(0, Math.min(badgeMaxX, deckX + pileW - 26)), y: Math.max(0, deckY - 9),
+        w: 30, h: 20, z: 90,
+        cls: "deck-badge" + (state.deck_count ? "" : " empty") });
+
+  /* карты, которых больше нет в сцене, уводим коротким движением к тому,
+     кто их забрал (отбой или рука), и убираем — без резкого исчезновения */
+  const keep = new Set();
+  /* кто забрал карты в руку: сервер говорит это полем took в новом состоянии;
+     если никто не забирал — ход отбит, карты уходят в отбой (правый нижний угол) */
+  const taker = state.took == null ? null : state.took;
+  const sideW2 = GEO.sideActions ? Math.min(170, GEO.w * 0.24) : 0;
+  for (const o of eng.objects.values()) {
+    if (!o.id.startsWith("card-") || ids.has(o.id)) continue;
+    keep.add(o.id);
+    if (taker != null && GEO.seats[taker]) {
+      const dest = GEO.seats[taker];
+      eng.retire(o.id, { x: dest.x - o.w / 2, y: dest.y - o.h / 2, w: o.w, h: o.h },
+        REDUCED_MOTION ? 0 : 320);
+    } else {
+      const tw = Math.round(o.w * 0.45), th = Math.round(o.h * 0.45);
+      eng.retire(o.id, { x: GEO.w - sideW2 - 46 - tw / 2, y: GEO.h - 34 - th / 2,
+                         w: tw, h: th, fade: true }, REDUCED_MOTION ? 0 : 380);
     }
   }
+
+  eng.apply(objs, { keep });
+  renderPairlineLast();
+}
+
+/* стрелку перерисовываем в конце: места уже стоят */
+function renderPairlineLast() {
+  const o = ENGINE && ENGINE.objects.get("arrow");
+  if (o) drawArrow(o.el);
 }
 
 /* рука сортируется по масти, затем по старшинству — в обратном порядке:
@@ -706,7 +1047,7 @@ function onHandClick(card, playable) {
     if (state.phase === "attack") selectedRankCheck(card);
     sel.add(card.id);
   }
-  renderHand(); renderActions();
+  renderScene(); renderActions();
 }
 
 function selectedRankCheck(card) {
@@ -729,7 +1070,10 @@ function renderActions() {
       sel.clear();
     }, !sel.size, "primary"));
   } else if (state.phase === "defend") {
-    box.appendChild(btn("Забрать карты", () => { target = null; send({ type: "action", action: { type: "take" } }); }));
+    box.appendChild(btn("Забрать карты", () => {
+      target = null; sel.clear();
+      send({ type: "action", action: { type: "take" } });
+    }));
   } else if (state.phase === "throw") {
     box.appendChild(btn(sel.size ? `Подкинуть (${sel.size})` : "Подкинуть", () => {
       if (!sel.size) return;
@@ -771,7 +1115,8 @@ function renderResult(msg) {
       <td class="${cls}">${fmt(bal)}</td><td class="${cls}">${fmtMoney(money)}</td></tr>`;
   }
   html += "</table>";
-  $("result-body").innerHTML = html + scoreTableHtml();
+  /* таблица с очками/балансом дублирует «Итог партии» — в готовой партии её не показываем */
+  $("result-body").innerHTML = (state && state.finished ? "" : html) + scoreTableHtml();
   $("result").classList.remove("hidden");
 }
 
@@ -925,11 +1270,22 @@ function init() {
   if (savedName) $("name").value = savedName;
   $("name").addEventListener("change", () => localStorage.setItem(NAME_KEY, playerName()));
 
+  /* ссылка из QR-кода: #room=CODE — подставляем код стола */
+  const hashRoom = (location.hash.match(/room=([A-Za-z0-9]{4,16})/) || [])[1];
+  if (hashRoom) {
+    $("roomcode").value = hashRoom.toLowerCase();
+    hashHint = "Код стола подставлен: впишите имя и нажмите «Войти»";
+    setMenuMsg(hashHint);
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+
   on("create", "click", () => {
+    hashHint = "";
     localStorage.setItem(NAME_KEY, playerName());
     send({ type: "create_room", name: playerName(), room_name: playerName() + " — стол" });
   });
   on("join", "click", () => {
+    hashHint = "";
     const code = $("roomcode").value.trim().toLowerCase();
     if (!code) return setMenuMsg("Введите код стола");
     localStorage.setItem(NAME_KEY, playerName());
@@ -940,6 +1296,9 @@ function init() {
   on("start", "click", () => send({ type: "start_game" }));
   on("rematch", "click", () => { $("result").classList.add("hidden"); send({ type: "back_to_lobby" }); });
   on("score-btn", "click", () => { renderScoreTable(); $("score").classList.remove("hidden"); });
+  on("room-code", "click", openJoinModal);
+  on("join-modal-close", "click", () => $("join-modal").classList.add("hidden"));
+  on("join-modal", "click", (e) => { if (e.target === $("join-modal")) $("join-modal").classList.add("hidden"); });
   on("score-close", "click", () => $("score").classList.add("hidden"));
   on("score", "click", (e) => { if (e.target === $("score")) $("score").classList.add("hidden"); });
   on("round-end-close", "click", () => {
@@ -953,7 +1312,10 @@ function init() {
     }
     $("round-end").classList.add("hidden");
   });
-  on("round-end", "click", (e) => { if (e.target === $("round-end")) $("round-end").classList.add("hidden"); });
+  /* окно итогов кона НЕ закрывается тапом мимо: оно появляется в момент
+     последнего действия, и такой тап случайно гасил его сразу же — закрыть
+     можно только кнопкой */
+  on("round-end", "click", (e) => { if (e.target === $("round-end")) e.stopPropagation(); });
   document.querySelectorAll(".help-open").forEach((b) => b.addEventListener("click", () => {
     $("help").classList.remove("hidden");
     $("help-body").scrollTop = 0;
@@ -973,20 +1335,30 @@ function init() {
     }
   });
   window.addEventListener("resize", fitStage);
+  window.addEventListener("orientationchange", () => requestAnimationFrame(fitStage));
+  if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener("change", onLayoutModeChange);
   fitStage();
+  applyTopbarLabels();
 
-  /* журнал/чат можно свернуть: остаётся узкая полоска с кнопкой */
-  const applySide = (hidden) => {
-    $("game").classList.toggle("journal-hidden", hidden);
-    $("side-toggle").textContent = hidden ? "Журнал" : "⟩";
-    $("side-toggle").title = hidden ? "Показать журнал и чат" : "Свернуть панель";
-  };
-  applySide(localStorage.getItem(SIDE_KEY) === "1");
+  applySide(localStorage.getItem(SIDE_KEY) === "1" ||
+            (localStorage.getItem(SIDE_KEY) === null && isMobile()));
   on("side-toggle", "click", () => {
     const hidden = !$("game").classList.contains("journal-hidden");
+    sideTouched = true;
     localStorage.setItem(SIDE_KEY, hidden ? "1" : "0");
     applySide(hidden);
-    requestAnimationFrame(renderPairline);
+    if (state && !$("board").classList.contains("hidden")) renderScene();
+  });
+  /* на телефоне свёрнутая панель не висит полоской поверх стола:
+     её открывает кнопка в шапке */
+  on("journal-open", "click", () => {
+    /* повторный тап по «Журналу» закрывает панель */
+    const open = !$("game").classList.contains("journal-hidden");
+    const hidden = open;
+    sideTouched = true;
+    localStorage.setItem(SIDE_KEY, hidden ? "1" : "0");
+    applySide(hidden);
+    if (state && !$("board").classList.contains("hidden")) renderScene();
   });
   on("leave", "click", () => {
     localStorage.removeItem(ROOM_KEY); localStorage.removeItem(TOKEN_KEY);

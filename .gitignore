@@ -3,3 +3,11 @@ __pycache__/
 *.pyc
 dist/
 build/
+
+# Android: рабочее состояние сборки и локальные пути к SDK
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/assets/app/
+android/.idea/
+android/*.iml

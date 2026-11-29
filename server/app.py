@@ -1,4 +1,4 @@
-"""Веб-сервер «Умного дурака»: FastAPI + WebSocket.
+"""Веб-сервер «Умного дурака»: Starlette + WebSocket.
 
 Точка входа: ``uvicorn server.app:app``.  Отдаёт статику из ``static`` (там же
 SVG-карты) и держит одно WebSocket-соединение ``/ws`` на игрока.
@@ -30,15 +30,22 @@ SVG-карты) и держит одно WebSocket-соединение ``/ws`` 
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .engine import GameError
+from .netinfo import local_addresses
 from .rooms import RoomManager
 from .security import (
     LIMIT_ACTION,
@@ -55,11 +62,13 @@ from .security import (
 
 log = logging.getLogger("durak")
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# В обычном запуске файлы лежат рядом с пакетом server/; в мобильном
+# приложении их распаковывают в каталог данных, и путь задаётся переменной.
+BASE_DIR = os.path.abspath(
+    os.environ.get("DURAK_BASE_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
-app = FastAPI(title="Умный дурак")
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 manager = RoomManager()
 limiter = RateLimiter()
 
@@ -76,26 +85,48 @@ SECURITY_HEADERS = {
 }
 
 
-@app.middleware("http")
-async def _static_and_headers(request, call_next):
+class SecurityMiddleware(BaseHTTPMiddleware):
     """Свежая статика после правок + заголовки безопасности."""
-    resp = await call_next(request)
-    path = request.url.path
-    if path == "/" or path.startswith("/static/"):
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-    for name, value in SECURITY_HEADERS.items():
-        resp.headers.setdefault(name, value)
-    return resp
+
+    async def dispatch(self, request, call_next):
+        resp = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        for name, value in SECURITY_HEADERS.items():
+            resp.headers.setdefault(name, value)
+        return resp
 
 
-@app.get("/")
-async def index() -> FileResponse:
+async def index(request: Request) -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
-@app.get("/api/health")
-async def health() -> dict:
-    return {"ok": True, "rooms": len(manager.rooms)}
+async def health(request: Request) -> JSONResponse:
+    return JSONResponse({"ok": True, "rooms": len(manager.rooms)})
+
+
+async def net_info(request: Request) -> JSONResponse:
+    """Адреса, по которым игру видят другие устройства в той же сети."""
+    port = request.url.port or 80
+    return JSONResponse({"addresses": local_addresses(), "port": port})
+
+
+async def qr_svg(request: Request) -> Response:
+    """QR-код ссылки на стол: клиенту не надо диктовать адрес и код."""
+    text = clean_text(request.query_params.get("text"), 300)
+    if not text:
+        return JSONResponse({"error": "Нужен параметр text"}, status_code=400)
+    import segno
+
+    buf = io.BytesIO()
+    try:
+        segno.make(text, error="m").save(buf, kind="svg", scale=5, border=2,
+                                        dark="#0d2a1e", light="#ffffff")
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "Слишком длинный текст для QR-кода"}, status_code=400)
+    return Response(buf.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
 
 
 class Session:
@@ -111,7 +142,6 @@ async def _send(ws: WebSocket, msg: dict) -> None:
     await ws.send_json(msg)
 
 
-@app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
     # Защита от cross-site WebSocket hijacking: браузер всегда присылает
     # Origin, и подделать его со страницы нельзя. Чужой сайт — отклоняем.
@@ -287,3 +317,16 @@ async def _on_disconnect(session: Session) -> None:
             await room.send_state()
             await room.sync_break()
             room.kick_bots()
+
+
+app = Starlette(
+    routes=[
+        Route("/", index),
+        Route("/api/health", health),
+        Route("/api/net", net_info),
+        Route("/api/qr.svg", qr_svg),
+        WebSocketRoute("/ws", ws_endpoint),
+        Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
+    ],
+    middleware=[Middleware(SecurityMiddleware)],
+)
