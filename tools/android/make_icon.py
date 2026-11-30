@@ -49,7 +49,7 @@ def card_images(scale, size):
     следующая лежит поверх предыдущей. Белая рамка отделяет карты друг от друга:
     рисунок рубашки у всех одинаковый и без рамки сливается."""
     cw, ch = CARD_W * scale, CARD_H * scale
-    pad = max(2.0, cw * 0.045)
+    pad = max(0.8, cw * 0.012)  # только тёмный контур, без белой окантовки
     rx = cw * 0.1
     stroke = max(0.5, cw * 0.008)
     px, py = PIVOT[0] * scale, PIVOT[1] * scale
@@ -78,8 +78,8 @@ def card_images(scale, size):
         parts.append(
             f'<g transform="rotate({ang:.2f} {cx:.2f} {cy:.2f})">'
             f'<rect x="{x - pad:.2f}" y="{y - pad:.2f}" width="{cw + 2 * pad:.2f}" '
-            f'height="{ch + 2 * pad:.2f}" rx="{rx:.2f}" fill="#f4efdf" '
-            f'stroke="#c9bfa2" stroke-width="{stroke:.2f}"/>'
+            f'height="{ch + 2 * pad:.2f}" rx="{rx:.2f}" fill="none" '
+            f'stroke="#12241c" stroke-opacity="0.55" stroke-width="{stroke:.2f}"/>'
             f'<image x="{x:.2f}" y="{y:.2f}" width="{cw:.2f}" height="{ch:.2f}" '
             f'xlink:href="{BACK_PNG}"/>'
             f'{shade}'
