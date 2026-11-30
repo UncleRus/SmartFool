@@ -91,6 +91,7 @@ tools/win/build_win.sh  собрать пакет для Windows в dist/
 tools/win/check_deps.py проверка полноты зависимостей в собранном пакете
 android/            приложение для Android: WebView + встроенный Python (Chaquopy)
 tools/android/build_android.sh  собрать APK в dist/
+tools/android/make_icon.py      значок приложения (три карты веером) → res/mipmap-*, res/drawable-*
 README-win.md       инструкция для игрока, попавшая в пакет как «Прочти меня.txt»
 README-build-win.md как собрать Windows-пакет: зависимости, шаги, разбор ошибок
 ```
