@@ -89,7 +89,7 @@ def card_images(scale, size):
 
 
 def svg(size, background):
-    scale = size / 512.0 * (1.0 if background else 1.18)  # адаптивный слой виден на 2/3
+    scale = size / 512.0
     radius = size * 0.1875
     bg = (f'<rect width="{size}" height="{size}" rx="{radius:.2f}" fill="url(#felt)"/>'
           if background else "")
