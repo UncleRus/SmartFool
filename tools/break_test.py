@@ -18,13 +18,15 @@ import sys
 
 # запускаем из корня проекта и без PYTHONPATH
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("DURAK_MIN_BOT_DELAY", "0.02")  # тесты не ждут ботов
+os.environ.setdefault("DURAK_MIN_BOT_DELAY", "0.02")
 import time
 
 from starlette.testclient import TestClient
 
 from server import app as app_module
 from server.app import app, manager
+import server.engine as engine_mod
+engine_mod.FIRST_SECONDS = 0.05  # в тестах не ждём трёх секунд показа
 from server.security import RateLimiter
 
 
@@ -42,7 +44,7 @@ def human_move(state: dict) -> dict | None:
     if state.get("finished") or state.get("phase") == "break":
         return None
     if state.get("phase") == "first":
-        return {"type": "ready"}
+        return None  # показ младшего козыря идёт сам по времени
     if state.get("current") != state.get("you"):
         return None
     phase = state["phase"]

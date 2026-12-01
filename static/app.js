@@ -228,7 +228,12 @@ function whenSceneIdle(fn) {
 }
 
 function applyState(msg) {
-      state = msg;
+  const prevPhase = state && state.phase;
+  state = msg;
+  if (state.phase === "first" && prevPhase !== "first") {
+    firstEndsAt = performance.now() + (state.first_left || 0) * 1000;
+    tickFirst();
+  }
       /* выбор карт живёт только пока я сам хожу или подкидываю: после паса,
          отбоя и чужого хода выбранные карты сбрасываются */
       if (!(state.current === state.you && (state.phase === "attack" || state.phase === "throw"))) sel.clear();
@@ -329,6 +334,26 @@ function nameOf(i) {
   return p ? p.name : "игрок";
 }
 
+let firstEndsAt = 0;   // когда кончится показ младшего козыря (локальный отсчёт)
+let firstTick = 0;
+
+function firstLeft() {
+  if (!state || state.phase !== "first" || !firstEndsAt) return 0;
+  return Math.max(0, (firstEndsAt - performance.now()) / 1000);
+}
+
+function tickFirst() {
+  const on = state && state.phase === "first";
+  if (!on) {
+    if (firstTick) { clearInterval(firstTick); firstTick = 0; }
+    firstEndsAt = 0;
+    return;
+  }
+  if (!firstTick) {
+    firstTick = setInterval(() => { if (state && state.phase === "first") setStatus(statusLine()); }, 400);
+  }
+}
+
 function statusLine() {
   if (!state) return "";
   if (state.finished) return "Партия окончена";
@@ -341,10 +366,14 @@ function statusLine() {
   }
   if (state.phase === "first") {
     const fm = state.first_move;
+    tickFirst();
     if (!fm) return "Первый ход";
+    const left = Math.max(1, Math.ceil(firstLeft() || state.first_left || 0));
+    const who = fm.player === state.you ? "вами" : nameOf(fm.player);
+    if (isMobile()) return `Первый ход: ${who} · ${cardLabel(fm.card)} · ${left} с`;
     return fm.player === state.you
-      ? `Первый ход: младший козырь ${cardLabel(fm.card)} у вас. Подтвердите`
-      : `Первый ход за ${nameOf(fm.player)}: младший козырь ${cardLabel(fm.card)}`;
+      ? `Первый ход ваш: младший козырь ${cardLabel(fm.card)} у вас. Начинаем через ${left} с`
+      : `Первый ход за ${nameOf(fm.player)}: младший козырь ${cardLabel(fm.card)}. Начинаем через ${left} с`;
   }
   if (state.phase === "attack") return myTurn ? "Ваш заход: выберите карту" : "Заходит " + nameOf(state.attacker);
   if (state.phase === "defend") return myTurn ? "Отбивайтесь или берите карты" : nameOf(state.defender) + " отбивается";
@@ -405,7 +434,6 @@ function renderState() {
 
   renderScene();
   renderActions();
-  renderFirstMove();
   setStatus(statusLine());
   renderLog();
 }
@@ -672,6 +700,7 @@ function seatElement(p, i) {
   /* цветной абрис: красный — атакует, зелёный — защищается,
      синий — подкидывает (временно, пока у него право подкида),
      серый — в прошлом ходу взял карты и пропустил ход */
+  if (state.phase === "first" && state.first_move && i === state.first_move.player) d.classList.add("first");
   if (i === state.attacker && inPlay) d.classList.add("atk");
   else if (i === state.defender && inPlay) d.classList.add("def");
   else if (i === state.thrower && inPlay) d.classList.add("thr");
@@ -859,8 +888,32 @@ function renderScene() {
           x: seats[i].x, y: seats[i].y, anchor: "center", w: GEO.seatW, z: 1 });
   });
 
+  /* младший козырь, определивший первый ход: показываем рядом с местом владельца */
+  if (state.phase === "first" && state.first_move) {
+    const who = state.first_move.player;
+    const st = seats[who];
+    if (st) {
+      const fw = Math.round(GEO.cw * 0.62), fh = Math.round(GEO.ch * 0.62);
+      /* карта — с внутренней стороны места, по направлению к центру кольца:
+         так она стоит рядом с игроком и не накрывает ни его, ни край экрана */
+      let dx = GEO.w / 2 - st.x, dy = GEO.ringH / 2 - st.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      dx /= dist; dy /= dist;
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const fx = Math.round(clamp(st.x + dx * (st.w / 2 + fw / 2 + 6) - fw / 2, 4, GEO.w - fw - 4));
+      const fy = Math.round(clamp(st.y + dy * (st.h / 2 + fh / 2 + 6) - fh / 2, 18, GEO.ringH - fh - 8));
+      add({ id: "first-card", kind: "img", layer: "cards",
+            src: cardFile(state.first_move.card), x: fx, y: fy, w: fw, h: fh,
+            z: 940, cls: "first-card" });
+      const labelY = dy >= 0 ? fy + fh + 4 : fy - 16;
+      add({ id: "first-label", kind: "text", layer: "cards", text: "младший козырь",
+            x: fx + fw / 2, y: labelY, w: fw + 60, h: 16, anchor: "center",
+            z: 941, cls: "first-label" });
+    }
+  }
+
   /* стрелка захода */
-  if (state.attacker != null && state.defender != null && state.attacker !== state.defender) {
+  if (state.attacker != null && state.defender != null && state.attacker !== state.defender && state.phase !== "first") {
     /* стрелка читается поверх карт: короткие плечи она не задевает, а длинное
        (двое напротив друг друга) иначе уходило бы под стол */
     add({ id: "arrow", kind: "svg", layer: "marks", x: 0, y: 0, w: GEO.w, h: GEO.ringH,
@@ -1182,36 +1235,6 @@ function breakCanReady() {
   return !(state.ready || []).includes(state.you);
 }
 
-/* Первый ход первого кона: показываем всем младший козырь и ждём подтверждения */
-function renderFirstMove() {
-  const modal = $("first-move");
-  const fm = state && !state.finished ? state.first_move : null;
-  if (!fm) {
-    if (!modal.classList.contains("hidden")) modal.classList.add("hidden");
-    return;
-  }
-  const mine = fm.player === state.you;
-  const h2 = $("first-move").querySelector("h2");
-  h2.textContent = state.round_no > 1 ? `Кон ${state.round_no}: первый ход` : "Первый ход";
-  const who = mine ? "у вас" : `у игрока <b>${escapeHtml(nameOf(fm.player))}</b>`;
-  const wait = state.first_waiting || [];
-  const done = (state.first_ready || []).includes(state.you);
-  $("first-move-body").innerHTML = `
-    <div class="fm-row">
-      <img class="fm-card" src="${cardFile(fm.card)}" alt="${cardLabel(fm.card)}">
-      <div class="fm-text">
-        <p>Младший козырь — <b>${cardLabel(fm.card)}</b> — ${who}. Первый ход за ${mine ? "вами" : "этим игроком"}.</p>
-        <p class="fm-wait">${wait.length
-          ? "Ждём подтверждения: <b>" + wait.map(escapeHtml).join(", ") + "</b>"
-          : "Все подтвердили — начинаем…"}</p>
-      </div>
-    </div>`;
-  modal.classList.remove("hidden");
-  const btn = $("first-move-ok");
-  btn.disabled = done;
-  btn.textContent = done ? "Ждём остальных…" : (mine ? "Понятно, хожу" : "Понятно");
-}
-
 function updateBreakUi() {
   const foot = $("round-end-foot");
   if (!state || state.phase !== "break") {
@@ -1356,12 +1379,6 @@ function init() {
   on("join-modal", "click", (e) => { if (e.target === $("join-modal")) $("join-modal").classList.add("hidden"); });
   on("score-close", "click", () => $("score").classList.add("hidden"));
   on("score", "click", (e) => { if (e.target === $("score")) $("score").classList.add("hidden"); });
-  on("first-move-ok", "click", () => {
-    const btn = $("first-move-ok");
-    btn.disabled = true;
-    btn.textContent = "Ждём остальных…";
-    send({ type: "action", action: { type: "ready" } });
-  });
   on("round-end-close", "click", () => {
     /* в паузе кнопка подтверждает следующий кон; после неё модалку закрываем сами,
        когда придёт состояние нового кона */

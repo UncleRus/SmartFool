@@ -235,6 +235,9 @@ img.e-obj.target { box-shadow: 0 0 0 3px var(--accent), 0 8px 18px rgba(0, 0, 0,
   box-shadow: 0 2px 6px rgba(0, 0, 0, .45);
 }
 .e-obj.deck-badge.empty { background: #56695f; color: #dfe8e2; }
+.e-obj.first-card { border-radius: 6px; box-shadow: 0 8px 20px rgba(0,0,0,.55); }
+.e-obj.first-label { color: var(--accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.pseat.first { outline: 2px solid var(--accent); outline-offset: 1px; }
 .e-obj.beat-mark {
   background: rgba(240, 180, 41, .96); color: #2a2105; font-size: 11.5px; font-weight: 700;
   line-height: 20px; letter-spacing: .2px; text-align: center; white-space: nowrap;
@@ -495,9 +498,4 @@ table.rules-table th { background: rgba(18, 54, 38, .55); font-weight: 600; }
 }
 
 /* первый ход первого кона: показ младшего козыря */
-.fm-row { display: flex; gap: 14px; align-items: center; margin: 4px 0 10px; }
-.fm-card { width: 84px; height: auto; border-radius: 8px; box-shadow: 0 6px 16px rgba(0,0,0,.5); flex: 0 0 auto; }
-.fm-text p { margin: 0 0 6px; }
-.fm-wait { margin: 0; color: var(--muted); font-size: 13px; }
 .tag.first { color: var(--accent); border-color: rgba(240,180,41,.45); }
-@media (max-width: 560px) { .fm-card { width: 62px; } }

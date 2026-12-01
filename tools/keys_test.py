@@ -123,7 +123,8 @@ async def main():
                 await p.js("document.getElementById('addbot').click()")
                 await asyncio.sleep(0.4)
             await p.js("document.getElementById('start').click()")
-            await asyncio.sleep(2.0)
+            # ждём, пока кончится показ младшего козыря (3 с) и интерфейс успокоится
+            await asyncio.sleep(4.2)
             # замораживаем приходящие состояния: дальше интерфейс меняется только от клавиш
             await p.js("ws.onmessage = null; 'заморожено'")
             await asyncio.sleep(0.4)

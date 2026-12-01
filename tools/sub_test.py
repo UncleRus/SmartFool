@@ -28,7 +28,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def policy(state: dict):
     if state.get("finished"):
         return None
-    if state.get("phase") in ("break", "first"):
+    if state.get("phase") == "break":
         return {"type": "ready"}
     if state.get("current") != state.get("you"):
         return None

@@ -133,7 +133,7 @@ def check_throw_priority() -> None:
 
 
 def check_first_move():
-    """Первый ход первого кона: младший козырь показан всем и ждёт подтверждения."""
+    """Первый ход первого кона: младший козырь показан всем, ход — после паузы."""
     for seed in range(40):
         g = DurakGame(
             [{"id": "a", "name": "Человек", "is_bot": False},
@@ -161,11 +161,13 @@ def check_first_move():
             pass
         else:
             raise AssertionError("ход до подтверждения прошёл")
-        assert g.legal(0)["ready"]["can_ready"] is True
-        g.apply(0, {"type": "ready"})
+        assert v["first_left"] > 0
+        assert "ready" not in g.legal(0)
+        # ход начинается сам по таймеру, без подтверждений
+        g.start_first_turn()
         assert g.phase == "attack", g.phase
         assert g.view(0)["first_move"] is None
-    print("первый ход: младший козырь показан и ждёт подтверждения: ok")
+    print("первый ход: младший козырь показан, ход после паузы: ok")
 
     # после кона с ничьей правило то же: младший козырь, тот же сдатчик
     for seed in range(20):
@@ -175,7 +177,7 @@ def check_first_move():
              {"id": "c", "name": "Бот 2", "is_bot": True}],
             num_rounds=5, seed=seed,
         )
-        g.apply(0, {"type": "ready"})
+        g.start_first_turn()
         dealer_before = g.dealer
         g._finish_round(None)               # ничья: Дурака нет
         g.start_pending_round()             # начинается следующий кон
@@ -195,7 +197,7 @@ def check_first_move():
              {"id": "c", "name": "Бот 2", "is_bot": True}],
             num_rounds=5, seed=seed,
         )
-        g.apply(0, {"type": "ready"})
+        g.start_first_turn()
         durak = (g.attacker + 1) % g.n
         g._finish_round(durak)             # обычный кон: Дурак есть
         g.start_pending_round()
@@ -409,6 +411,9 @@ def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
         steps += 1
         if steps > 200000:
             raise AssertionError(f"возможен цикл: seed={seed} n={n} steps={steps}")
+        if game.phase == "first":
+            game.start_first_turn()   # в тестах паузу показа не ждём
+            continue
         p = game.current
         if p is None:
             raise AssertionError("нет текущего игрока, но игра не завершена")

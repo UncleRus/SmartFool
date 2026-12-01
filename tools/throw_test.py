@@ -18,12 +18,14 @@ import sys
 
 # запускаем из корня проекта и без PYTHONPATH
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("DURAK_MIN_BOT_DELAY", "0.02")  # тесты не ждут ботов
+os.environ.setdefault("DURAK_MIN_BOT_DELAY", "0.02")
 
 from starlette.testclient import TestClient
 
 from server import app as app_module
 from server.app import app
+import server.engine as engine_mod
+engine_mod.FIRST_SECONDS = 0.05  # в тестах не ждём трёх секунд показа
 from server.security import RateLimiter
 
 
@@ -64,7 +66,9 @@ def main() -> int:
             st = msg
             if st.get("finished"):
                 continue
-            if st.get("phase") in ("break", "first"):
+            if st.get("phase") == "first":
+                continue  # показ младшего козыря идёт сам по времени
+            if st.get("phase") == "break":
                 # пауза или показ младшего козыря: подтверждаем
                 ws.send_json({"type": "action", "action": {"type": "ready"}})
                 continue

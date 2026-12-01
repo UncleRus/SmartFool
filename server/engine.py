@@ -29,6 +29,7 @@ PHASE_DEFEND = "defend"   # защита
 PHASE_THROW = "throw"     # подкидывание
 PHASE_BREAK = "break"     # кон окончен: ждём подтверждения следующего
 PHASE_FIRST = "first"     # первый ход первого кона: показываем младший козырь
+FIRST_SECONDS = 3.0       # сколько карта висит у места, прежде чем ход начнётся
 PHASE_OVER = "over"       # кон/партия завершены
 
 BREAK_SECONDS = 60.0      # сколько ждём подтверждения следующего кона
@@ -100,8 +101,8 @@ class DurakGame:
         self.round_no = 1
         self.round_results: list[dict] = []
         self.ready: set[int] = set()      # кто подтвердил следующий кон
-        self.first_ready: set[int] = set()  # кто подтвердил, что видел младший козырь
         self.first_card: dict | None = None  # младший козырь, определивший первый ход
+        self.first_started = 0.0             # когда карту показали (пауза, не подтверждение)
         self.break_started = 0.0
         self.finished = False
         self.balances: list[float] = []
@@ -245,9 +246,7 @@ class DurakGame:
         # карту показываем всем и ждём подтверждения игроков
         announce = self.first_card is not None
         self.phase = PHASE_FIRST if announce else PHASE_ATTACK
-        self.first_ready = (
-            {i for i, pl in enumerate(self.players) if pl["is_bot"]} if announce else set()
-        )
+        self.first_started = time.monotonic() if announce else 0.0
         self._log(
             f"Кон {self.round_no}. Козырь: {SUIT_SYMBOL[self.trump]} {SUIT_NAME_RU[self.trump]}. "
             f"Сдаёт: {self.name(self.dealer)}."
@@ -256,10 +255,8 @@ class DurakGame:
         if announce:
             self._log(
                 f"Первый ход за {self.name(self.attacker)}: у него младший козырь "
-                f"{card_str(self.first_card)}. Ждём подтверждения игроков."
+                f"{card_str(self.first_card)}."
             )
-            if self.all_first_ready():
-                self.start_first_turn()
 
     def _first_attacker_round1(self) -> int:
         best = None
@@ -330,20 +327,17 @@ class DurakGame:
         """Готовы все, кого ждём: боты (и отключившиеся, за которых играет бот) — сразу."""
         return all(i in self.ready for i, pl in enumerate(self.players) if not pl["is_bot"])
 
-    def mark_first_ready(self, p: int) -> None:
+    def first_left(self) -> float:
         if self.phase != PHASE_FIRST:
-            return
-        self.first_ready.add(p)
-
-    def all_first_ready(self) -> bool:
-        return all(i in self.first_ready for i, pl in enumerate(self.players) if not pl["is_bot"])
+            return 0.0
+        return max(0.0, FIRST_SECONDS - (time.monotonic() - self.first_started))
 
     def start_first_turn(self) -> None:
-        """Все подтвердили показ младшего козыря — начинаем первый ход."""
+        """Показ младшего козыря кончился — начинаем первый ход."""
         if self.phase != PHASE_FIRST:
             return
         self.phase = PHASE_ATTACK
-        self.first_ready = set()
+        self.first_started = 0.0
         self._log(f"Первый ход. Заходит {self.name(self.attacker)}, защищается {self.name(self.defender)}.")
 
     def waiting_names(self) -> list[str]:
@@ -369,16 +363,7 @@ class DurakGame:
         if self.finished:
             raise GameError("Партия завершена")
         if self.phase == PHASE_FIRST:
-            if action.get("type") != "ready":
-                raise GameError("Сначала подтвердите первый ход")
-            if not 0 <= p < self.n:
-                raise GameError("Такого игрока нет за столом")
-            if p in self.first_ready:
-                return
-            self.mark_first_ready(p)
-            if self.all_first_ready():
-                self.start_first_turn()
-            return
+            raise GameError("Первый ход начнётся сам — младший козырь уже показан")
         if self.phase == PHASE_BREAK:
             if action.get("type") != "ready":
                 raise GameError("Кон окончен: можно только подтвердить следующий")
@@ -620,10 +605,6 @@ class DurakGame:
         if self.finished:
             return la
         if self.phase == PHASE_FIRST:
-            la["ready"] = {
-                "can_ready": p not in self.first_ready,
-                "waiting": [pl["name"] for i, pl in enumerate(self.players) if not pl["is_bot"] and i not in self.first_ready],
-            }
             return la
         if self.phase == PHASE_BREAK:
             la["ready"] = {"can_ready": p not in self.ready, "waiting": self.waiting_names()}
@@ -707,12 +688,7 @@ class DurakGame:
                 if self.phase == PHASE_FIRST and self.first_card
                 else None
             ),
-            "first_ready": sorted(self.first_ready) if self.phase == PHASE_FIRST else [],
-            "first_waiting": (
-                [pl["name"] for i, pl in enumerate(self.players)
-                 if not pl["is_bot"] and i not in self.first_ready]
-                if self.phase == PHASE_FIRST else []
-            ),
+            "first_left": round(self.first_left(), 1) if self.phase == PHASE_FIRST else 0,
             "limit": self.limit,
             "attack_count": len(self.table),
             "table_ranks": sorted(self.table_ranks(), key=rank_strength),

@@ -68,6 +68,7 @@ class Room:
         self._lock = asyncio.Lock()
         self._bot_task: asyncio.Task | None = None
         self._break_task: asyncio.Task | None = None
+        self._first_task: asyncio.Task | None = None
         self._turn_seq = 0
 
     # ------------------------------------------------------------------ #
@@ -291,26 +292,34 @@ class Room:
     # первый ход первого кона: ждём, что игроки увидели младший козырь
     # ------------------------------------------------------------------ #
     async def sync_first(self) -> None:
+        """Показ младшего козыря идёт сам по времени: подтверждений не ждём."""
         g = self.game
         if g is None or g.finished or g.phase != PHASE_FIRST:
             return
-        changed = False
-        for i in range(g.n):
-            if i not in g.first_ready and self._is_bot_seat(i):
-                g.mark_first_ready(i)  # боты не ждут: их место уже на экране
-                changed = True
-        if g.all_first_ready():
+        if self._first_task is None or self._first_task.done():
+            self._first_task = asyncio.create_task(self._first_timer())
+
+    async def _first_timer(self) -> None:
+        """Через несколько секунд после показа карты ход начинается сам."""
+        try:
+            while True:
+                g = self.game
+                if g is None or g.finished or g.phase != PHASE_FIRST:
+                    return
+                left = g.first_left()
+                if left <= 0:
+                    break
+                await asyncio.sleep(left + 0.02)
             async with self._lock:
-                if self.game is g and g.phase == PHASE_FIRST:
-                    g.start_first_turn()
-                    self._turn_seq += 1
-                    changed = True
-            if changed:
+                g = self.game
+                if g is None or g.finished or g.phase != PHASE_FIRST:
+                    return
+                g.start_first_turn()
+                self._turn_seq += 1
                 await self.send_state()
             self.kick_bots()
-            return
-        if changed:
-            await self.send_state()
+        except asyncio.CancelledError:
+            raise
 
     async def _break_timer(self) -> None:
         """Через отведённую паузу кон начинается сам — даже если кто-то не подтвердил."""
