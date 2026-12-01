@@ -414,6 +414,9 @@ def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
         if game.phase == "first":
             game.start_first_turn()   # в тестах паузу показа не ждём
             continue
+        if game.phase == "linger":
+            game.finish_linger()      # паузу на последние карты кона тоже не ждём
+            continue
         p = game.current
         if p is None:
             raise AssertionError("нет текущего игрока, но игра не завершена")
@@ -428,6 +431,45 @@ def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
     assert abs(sum(game.balances)) < 1e-6, f"сумма балансов {sum(game.balances)}"
     assert abs(sum(game.money)) < 1e-6, f"сумма денег {sum(game.money)}"
     return game, steps
+
+
+def check_linger() -> None:
+    """Последние карты кона висят на столе, итоги показываются после паузы."""
+    g = DurakGame(
+        [{"id": "a", "name": "Человек", "is_bot": False},
+         {"id": "b", "name": "Бот 1", "is_bot": True}],
+        num_rounds=2, seed=7,
+    )
+    g.start_first_turn()
+    # добиваемся последнего хода кона: у защищающегося одна карта, колода пуста
+    g.deck = []
+    g.hands = [[{"suit": "s", "rank": "6", "id": "0-s6"}],
+               [{"suit": "s", "rank": "7", "id": "0-s7"}]]
+    g.in_kon = [True, True]
+    g.attacker = 0
+    g.defender = 1
+    g.start_attack = 0
+    g.table = []
+    g.phase = "attack"
+    g.limit = 1
+    g.apply(0, {"type": "attack", "cards": ["0-s6"]})
+    g.apply(1, {"type": "defend", "attack": "0-s6", "card": "0-s7"})
+    g.apply(1, {"type": "pass"}) if g.phase == "throw" else None
+    # ход закончился отбоем: кон закончен, но карты ещё на столе
+    assert g.phase == "linger", g.phase
+    v = g.view(0)
+    assert len(v["table"]) == 1 and v["table"][0]["defense"] is not None, v["table"]
+    assert v["linger_left"] > 0
+    try:
+        g.apply(0, {"type": "attack", "cards": []})
+    except GameError:
+        pass
+    else:
+        raise AssertionError("действие в паузе принято")
+    g.finish_linger()
+    assert g.phase in ("break", "over"), g.phase
+    assert g.round_results, "итоги кона не записаны"
+    print("пауза перед итогами кона: последняя пара на столе: ok")
 
 
 def check_durak_hand() -> None:
@@ -491,6 +533,7 @@ def main() -> int:
     print("подкидывание карт разных достоинств: ok")
     check_break()
     print("пауза между конами и подтверждение: ok")
+    check_linger()
     check_durak_hand()
     print("карты Дурака в итогах кона: ok")
     check_seat_limit()

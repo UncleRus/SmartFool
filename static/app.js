@@ -378,6 +378,7 @@ function statusLine() {
   if (state.phase === "attack") return myTurn ? "Ваш заход: выберите карту" : "Заходит " + nameOf(state.attacker);
   if (state.phase === "defend") return myTurn ? "Отбивайтесь или берите карты" : nameOf(state.defender) + " отбивается";
   if (state.phase === "throw") return myTurn ? "Подкидывайте карты или жмите «Пас»" : "Подкидывает " + nameOf(state.current);
+  if (state.phase === "linger") return "Ход окончен — смотрим последние карты";
   if (state.phase === "over") return "Ход окончен";
   return "";
 }
@@ -696,7 +697,7 @@ function seatElement(p, i) {
   d.dataset.i = String(i);
   if (i === state.you) d.classList.add("me");
   if (i === state.current && !state.finished) d.classList.add("turn");
-  const inPlay = !state.finished && state.phase !== "break" && state.phase !== "first";
+  const inPlay = !state.finished && state.phase !== "break" && state.phase !== "first" && state.phase !== "linger";
   /* цветной абрис: красный — атакует, зелёный — защищается,
      синий — подкидывает (временно, пока у него право подкида),
      серый — в прошлом ходу взял карты и пропустил ход */

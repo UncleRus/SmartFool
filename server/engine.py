@@ -28,8 +28,10 @@ PHASE_ATTACK = "attack"   # заход
 PHASE_DEFEND = "defend"   # защита
 PHASE_THROW = "throw"     # подкидывание
 PHASE_BREAK = "break"     # кон окончен: ждём подтверждения следующего
+PHASE_LINGER = "linger"   # ход окончен: последние карты висят, прежде чем покажем итоги кона
 PHASE_FIRST = "first"     # первый ход первого кона: показываем младший козырь
 FIRST_SECONDS = 3.0       # сколько карта висит у места, прежде чем ход начнётся
+LINGER_SECONDS = 1.6      # пауза на последние карты кона перед таблицей результатов
 PHASE_OVER = "over"       # кон/партия завершены
 
 BREAK_SECONDS = 60.0      # сколько ждём подтверждения следующего кона
@@ -104,6 +106,9 @@ class DurakGame:
         self.first_card: dict | None = None  # младший козырь, определивший первый ход
         self.first_started = 0.0             # когда карту показали (пауза, не подтверждение)
         self.break_started = 0.0
+        self.linger_started = 0.0            # пауза перед итогами кона
+        self.final_table: list[dict] = []    # карты последнего хода кона
+        self.pending_durak: int | None = None
         self.finished = False
         self.balances: list[float] = []
         self.money: list[float] = []
@@ -364,6 +369,8 @@ class DurakGame:
             raise GameError("Партия завершена")
         if self.phase == PHASE_FIRST:
             raise GameError("Первый ход начнётся сам — младший козырь уже показан")
+        if self.phase == PHASE_LINGER:
+            raise GameError("Ход окончен: сейчас покажем итоги кона")
         if self.phase == PHASE_BREAK:
             if action.get("type") != "ready":
                 raise GameError("Кон окончен: можно только подтвердить следующий")
@@ -493,6 +500,10 @@ class DurakGame:
             cards.append(slot["attack"])
             if slot["defense"]:
                 cards.append(slot["defense"])
+        # последние карты кона: их надо показать ещё раз, уже после ухода в отбой
+        final = [{"attack": dict(s["attack"]),
+                  "defense": dict(s["defense"]) if s["defense"] else None,
+                  "attack_by": s.get("attack_by")} for s in self.table]
         if result == "bito":
             self.bity[self.defender].extend(cards)
             self._log(f"{self.name(self.defender)} отбился.")
@@ -505,7 +516,8 @@ class DurakGame:
 
         alive = [p for p in range(self.n) if self.in_kon[p] and self.hands[p]]
         if len(alive) <= 1:
-            self._finish_round(alive[0] if len(alive) == 1 else None)
+            # не показываем итоги мгновенно: последняя пара должна повисеть на столе
+            self._begin_linger(alive[0] if len(alive) == 1 else None, final)
             return
 
         if result == "bito":
@@ -516,6 +528,27 @@ class DurakGame:
         self._start_turn(nxt)
         # «взял карты и пропустил ход» — метка живёт весь следующий ход
         self.last_took = took
+
+    def _begin_linger(self, durak: int | None, final: list[dict]) -> None:
+        self.phase = PHASE_LINGER
+        self.linger_started = time.monotonic()
+        self.final_table = final
+        self.pending_durak = durak
+
+    def linger_left(self) -> float:
+        if self.phase != PHASE_LINGER:
+            return 0.0
+        return max(0.0, LINGER_SECONDS - (time.monotonic() - self.linger_started))
+
+    def finish_linger(self) -> None:
+        """Пауза кончилась — подводим итоги кона."""
+        if self.phase != PHASE_LINGER:
+            return
+        durak = self.pending_durak
+        self.final_table = []
+        self.pending_durak = None
+        self.linger_started = 0.0
+        self._finish_round(durak)
 
     def _draw(self) -> None:
         order = [q for q in self._cw(self.attacker) if q != self.defender] + [self.defender]
@@ -659,7 +692,7 @@ class DurakGame:
                 # кто выложил карту атаки: по ней анимация летит от нужного места
                 "by": slot.get("attack_by"),
             }
-            for slot in self.table
+            for slot in (self.final_table if self.phase == PHASE_LINGER else self.table)
         ]
         return {
             "type": "state",
@@ -689,6 +722,7 @@ class DurakGame:
                 else None
             ),
             "first_left": round(self.first_left(), 1) if self.phase == PHASE_FIRST else 0,
+            "linger_left": round(self.linger_left(), 1) if self.phase == PHASE_LINGER else 0,
             "limit": self.limit,
             "attack_count": len(self.table),
             "table_ranks": sorted(self.table_ranks(), key=rank_strength),

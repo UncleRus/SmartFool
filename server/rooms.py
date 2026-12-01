@@ -11,7 +11,7 @@ import random
 import secrets
 
 from .ai import bot_choose
-from .engine import DurakGame, GameError, PHASE_BREAK, PHASE_FIRST
+from .engine import DurakGame, GameError, PHASE_BREAK, PHASE_LINGER, PHASE_FIRST, PHASE_FIRST
 from .security import (
     MAX_BOT_DELAY,
     MAX_CHAT_HISTORY,
@@ -69,6 +69,7 @@ class Room:
         self._bot_task: asyncio.Task | None = None
         self._break_task: asyncio.Task | None = None
         self._first_task: asyncio.Task | None = None
+        self._linger_task: asyncio.Task | None = None
         self._turn_seq = 0
 
     # ------------------------------------------------------------------ #
@@ -299,6 +300,38 @@ class Room:
         if self._first_task is None or self._first_task.done():
             self._first_task = asyncio.create_task(self._first_timer())
 
+    async def sync_linger(self) -> None:
+        """Последние карты кона повисят несколько секунд, потом покажем итоги."""
+        g = self.game
+        if g is None or g.finished or g.phase != PHASE_LINGER:
+            return
+        if self._linger_task is None or self._linger_task.done():
+            self._linger_task = asyncio.create_task(self._linger_timer())
+
+    async def _linger_timer(self) -> None:
+        try:
+            while True:
+                g = self.game
+                if g is None or g.finished or g.phase != PHASE_LINGER:
+                    return
+                left = g.linger_left()
+                if left <= 0:
+                    break
+                await asyncio.sleep(left + 0.02)
+            async with self._lock:
+                g = self.game
+                if g is None or g.finished or g.phase != PHASE_LINGER:
+                    return
+                g.finish_linger()
+                self._turn_seq += 1
+                await self.send_state()
+            if self.game is not None and not self.game.finished and self.game.phase == PHASE_BREAK:
+                await self.sync_break()
+            await self.sync_first()
+            self.kick_bots()
+        except asyncio.CancelledError:
+            raise
+
     async def _first_timer(self) -> None:
         """Через несколько секунд после показа карты ход начинается сам."""
         try:
@@ -381,6 +414,9 @@ class Room:
                     await self.send_state()
                 if self.game.finished:
                     break
+                await self.sync_linger()
+                if self.game.phase == PHASE_LINGER:
+                    break
                 await self.sync_first()
                 if self.game.phase == PHASE_FIRST:
                     break
@@ -424,8 +460,9 @@ class Room:
             await self.send_state()
         if self.game.finished:
             return
+        await self.sync_linger()
         await self.sync_first()
-        if self.game.phase == PHASE_FIRST:
+        if self.game.phase in (PHASE_FIRST, PHASE_LINGER):
             return
         await self.sync_break()
         self.kick_bots()

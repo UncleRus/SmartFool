@@ -27,6 +27,7 @@ from server import app as app_module
 from server.app import app, manager
 import server.engine as engine_mod
 engine_mod.FIRST_SECONDS = 0.05  # в тестах не ждём трёх секунд показа
+engine_mod.LINGER_SECONDS = 0.05  # и паузы перед итогами кона
 from server.security import RateLimiter
 
 
