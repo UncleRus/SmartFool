@@ -1,11 +1,9 @@
 package ru.unclerus.umnydurak;
 
 import android.app.Activity;
-import android.content.res.AssetManager;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -21,44 +19,21 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.chaquo.python.Python;
-
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.Writer;
-import java.net.HttpURLConnection;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.net.ServerSocket;
-import java.net.URL;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
  * Экран приложения: сверху адрес для других игроков, ниже — сама игра.
  *
- * Python-сервер запускается в фоновом потоке и слушает все интерфейсы, поэтому
- * к планшету можно подключиться с телефонов в той же сети или через точку
- * доступа самого планшета. Никакого второго клиента нет: в WebView открыт
- * обычный адрес http://127.0.0.1:порт, тот же, что и в браузере на компьютере.
+ * Сам сервер живёт в {@link ServerService} — службе переднего плана с
+ * постоянным уведомлением, поэтому его видно и можно остановить, даже когда
+ * экран игры закрыт. Здесь только WebView с адресом http://127.0.0.1:порт.
  */
 public class MainActivity extends Activity {
-    private static final int FIRST_PORT = 8777;
-    private static final int LAST_PORT = 8799;
-    /** Версия содержимого assets: при её смене распакованные файлы обновятся. */
-
     private WebView web;
     private TextView addrView;
     private TextView addrIcon;
     private LinearLayout addrPanel;
-    private int port = FIRST_PORT;
+    private int port = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -132,6 +107,13 @@ public class MainActivity extends Activity {
         refresh.setOnClickListener(v -> updateAddress());
         buttons.addView(refresh);
 
+        Button stop = new Button(this);
+        stop.setText("Остановить сервер");
+        stop.setAllCaps(false);
+        stop.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        stop.setOnClickListener(v -> ServerService.stop(this));
+        buttons.addView(stop);
+
         Button close = new Button(this);
         close.setText("Скрыть");
         close.setAllCaps(false);
@@ -169,54 +151,38 @@ public class MainActivity extends Activity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    /** Запуск: распаковка файлов, подбор порта, поток с Python и ожидание ответа. */
+    /** Запуск службы сервера и ожидание его ответа. */
     private void startServer() {
-        new Thread(() -> {
-            try {
-                File dataDir = getFilesDir();
-                copyAssets(dataDir);
-                File base = new File(dataDir, "app");
-                port = pickPort();
-                Python.getInstance().getModule("durak_android")
-                        .callAttr("start", base.getAbsolutePath(), port);
-            } catch (Throwable e) {
-                showError("Сервер не запустился: " + e);
-            }
-        }, "durak-server").start();
+        Intent intent = new Intent(this, ServerService.class);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            startForegroundService(intent);
+        } else {
+            startService(intent);
+        }
 
         new Thread(() -> {
-            if (waitHealthy()) {
-                runOnUiThread(() -> {
-                    web.loadUrl("http://127.0.0.1:" + port + "/");
-                    updateAddress();
-                });
+            boolean ok = ServerService.waitHealthy(120);
+            if (!ok && ServerService.error == null) {
+                ServerService.error = "Сервер не ответил за 30 секунд";
             }
+            port = ServerService.port;
+            runOnUiThread(() -> {
+                if (ServerService.error != null) {
+                    showError(ServerService.error);
+                    return;
+                }
+                web.loadUrl("http://127.0.0.1:" + port + "/");
+                updateAddress();
+            });
         }, "durak-wait").start();
     }
 
-    private boolean waitHealthy() {
-        for (int i = 0; i < 120; i++) {
-            try {
-                HttpURLConnection c = (HttpURLConnection)
-                        new URL("http://127.0.0.1:" + port + "/api/health").openConnection();
-                c.setConnectTimeout(500);
-                c.setReadTimeout(500);
-                int code = c.getResponseCode();
-                c.disconnect();
-                if (code == 200) {
-                    return true;
-                }
-            } catch (Exception ignored) {
-                // сервер ещё поднимается
-            }
-            try {
-                Thread.sleep(250);
-            } catch (InterruptedException e) {
-                return false;
-            }
+    private void requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
-        showError("Сервер не ответил за 30 секунд");
-        return false;
     }
 
     /** Повторная загрузка страницы, если WebView не успел за сервером. */
@@ -228,53 +194,24 @@ public class MainActivity extends Activity {
         }, 700L + attempt * 400L);
     }
 
-    /** Первый свободный порт из диапазона — чтобы приложение не конфликтовало. */
-    private int pickPort() {
-        for (int candidate = FIRST_PORT; candidate <= LAST_PORT; candidate++) {
-            try (ServerSocket probe = new ServerSocket(candidate)) {
-                probe.setReuseAddress(true);
-                return candidate;
-            } catch (Exception ignored) {
-                // порт занят — пробуем следующий
-            }
-        }
-        return FIRST_PORT;
-    }
-
     private void updateAddress() {
-        List<String> ips = localAddresses();
+        ServerService.updateAddresses();
+        int p = port != 0 ? port : ServerService.port;
+        List<String> ips = ServerService.localAddresses();
         StringBuilder text = new StringBuilder();
-        text.append("Этот планшет: http://127.0.0.1:").append(port);
+        text.append("Этот планшет: http://127.0.0.1:").append(p);
         if (!ips.isEmpty()) {
             /* адресов может быть несколько (Wi-Fi и своя точка доступа) —
                показываем все: игроки должны взять тот, который виден им */
             text.append("\nДругие игроки (та же сеть):");
             for (int i = 0; i < ips.size() && i < 3; i++) {
-                text.append(i == 0 ? " " : "  ").append("http://").append(ips.get(i)).append(':').append(port);
+                text.append(i == 0 ? " " : "  ").append("http://").append(ips.get(i))
+                        .append(':').append(p);
             }
         } else {
             text.append("\nНет сети: включите Wi-Fi или точку доступа");
         }
         addrView.setText(text);
-    }
-
-    private List<String> localAddresses() {
-        List<String> result = new ArrayList<>();
-        try {
-            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) {
-                    continue;
-                }
-                for (InetAddress ia : Collections.list(ni.getInetAddresses())) {
-                    if (ia instanceof Inet4Address && !ia.isLoopbackAddress()) {
-                        result.add(ia.getHostAddress());
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            // останется пустой список — покажем подсказку про сеть
-        }
-        return result;
     }
 
     private void showError(String message) {
@@ -284,64 +221,16 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Копирует assets/app (server/ и static/) в каталог данных приложения. */
-    private void copyAssets(File base) throws Exception {
-        /* метка — время установки пакета: после обновления APK файлы игры
-           перезаписываются, при обычном запуске копирование пропускается */
-        long stamp = 0;
-        try {
-            stamp = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
-        } catch (Exception ignored) {
-            // не смогли узнать время установки — копируем каждый раз
-        }
-        File marker = new File(base, ".assets");
-        if (marker.exists()) {
-            try (BufferedReader r = new BufferedReader(new FileReader(marker))) {
-                if (Long.toString(stamp).equals(String.valueOf(r.readLine()).trim())) {
-                    return;
-                }
-            } catch (Exception ignored) {
-                // битая метка — просто копируем заново
-            }
-        }
-        copyDir("app", base);
-        try (Writer w = new FileWriter(marker)) {
-            w.write(Long.toString(stamp));
-        } catch (Exception ignored) {
-            // метку записать не удалось — не страшно, скопируем в следующий раз
-        }
-    }
-
-    private void copyDir(String assetPath, File base) throws Exception {
-        AssetManager am = getAssets();
-        InputStream probe = null;
-        try {
-            probe = am.open(assetPath);
-        } catch (Exception ignored) {
-            // это каталог
-        }
-        if (probe != null) {
-            File dest = new File(base, assetPath);
-            File parent = dest.getParentFile();
-            if (parent != null) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
-            }
-            try (InputStream in = probe; OutputStream out = new FileOutputStream(dest)) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-            }
-            return;
-        }
-        String[] children = am.list(assetPath);
-        if (children == null) {
-            return;
-        }
-        for (String child : children) {
-            copyDir(assetPath + "/" + child, base);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        /* спросить про уведомления нужно, когда экран уже виден:
+           без них службу не остановить из шторки */
+        requestNotificationPermission();
+        /* если сервер уже работает, повторный старт службы обновит
+           уведомление (например, после того как разрешили показ) */
+        if (ServerService.running) {
+            startService(new Intent(this, ServerService.class));
         }
     }
 
