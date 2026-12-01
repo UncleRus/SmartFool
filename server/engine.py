@@ -225,9 +225,10 @@ class DurakGame:
             self.trump = last_card["suit"]
             self.trump_owner = last_owner  # карта видна, известно у кого
 
-        # первый ход: в первом коне и после ничьей его определяет младший козырь
+        # первый ход: в первом коне и после ничьей его определяет младший козырь;
+        # карта прошлого показа не должна «переехать» в обычный кон
+        self.first_card = None
         if self.round_no == 1 or self.prev_durak is None:
-            self.first_card = None
             self.attacker = self._first_attacker_round1()
         else:
             self.attacker = self._next_can_act(self.dealer, include_start=False)

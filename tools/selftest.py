@@ -187,6 +187,22 @@ def check_first_move():
                   if c["suit"] == g.trump]
         best = min(t for t, _ in trumps)
         assert rank_strength(fm["card"]["rank"]) == best
+    # а после кона с Дураком показа младшего козыря быть не должно
+    for seed in range(20):
+        g = DurakGame(
+            [{"id": "a", "name": "Человек", "is_bot": False},
+             {"id": "b", "name": "Бот 1", "is_bot": True},
+             {"id": "c", "name": "Бот 2", "is_bot": True}],
+            num_rounds=5, seed=seed,
+        )
+        g.apply(0, {"type": "ready"})
+        durak = (g.attacker + 1) % g.n
+        g._finish_round(durak)             # обычный кон: Дурак есть
+        g.start_pending_round()
+        assert g.phase == "attack", g.phase
+        assert g.view(0)["first_move"] is None
+        assert g.attacker == (durak + 1) % g.n  # слева от Дурака
+    print("после кона с Дураком: без показа козыря: ok")
     print("после ничьей: младший козырь и прежний сдатчик: ok")
 
 
