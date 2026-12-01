@@ -499,3 +499,21 @@ table.rules-table th { background: rgba(18, 54, 38, .55); font-weight: 600; }
 
 /* первый ход первого кона: показ младшего козыря */
 .tag.first { color: var(--accent); border-color: rgba(240,180,41,.45); }
+
+/* кнопка полного экрана: нужна только в браузере, в приложении панелей нет */
+body.android .only-browser { display: none; }
+#fs-btn {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  font-size: 15px;
+  line-height: 1;
+}
+#fs-btn { display: inline-flex; align-items: center; }
+#fs-btn .ic-collapse { display: none; }
+#fs-btn[aria-pressed="true"] .ic-collapse { display: block; }
+#fs-btn[aria-pressed="true"] .ic-expand { display: none; }
+#fs-btn[aria-pressed="true"] {
+  background: rgba(240, 180, 41, .16);
+  border-color: var(--accent);
+  color: var(--accent);
+}

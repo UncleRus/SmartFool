@@ -505,6 +505,53 @@ function applyPlatform() {
 }
 applyPlatform();
 
+/* Полноэкранный режим. В браузере на планшете адресная строка и вкладки
+   занимают верх экрана, а F11 там нет — кнопка в шапке просит браузер
+   показать страницу целиком. В Android-приложении кнопка не нужна: там
+   WebView и так без браузерных панелей. */
+function fsElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+function updateFsBtn() {
+  const btn = $("fs-btn");
+  if (!btn) return;
+  const on = !!fsElement();
+  btn.title = on ? "Выйти из полноэкранного режима" : "Во весь экран";
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+function relayoutAfterResize() {
+  /* после входа в полный экран высота окна меняется: места, рука и стол
+     должны пересчитаться под новый размер */
+  requestAnimationFrame(() => {
+    fitStage();
+    if (state && !$("board").classList.contains("hidden")) renderScene();
+  });
+}
+
+async function toggleFullscreen() {
+  try {
+    if (!fsElement()) {
+      const el = document.documentElement;
+      const ask = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (!ask) {
+        setStatus("Браузер не умеет полный экран: спрячьте адресную строку прокруткой или откройте игру отдельным приложением");
+        return;
+      }
+      await ask.call(el, { navigationUI: "hide" });
+    } else {
+      const leave = document.exitFullscreen || document.webkitExitFullscreen;
+      if (leave) await leave.call(document);
+    }
+  } catch (e) {
+    setStatus("Браузер не разрешил перейти во весь экран");
+  }
+}
+
+["fullscreenchange", "webkitfullscreenchange"].forEach((ev) =>
+  document.addEventListener(ev, () => { updateFsBtn(); relayoutAfterResize(); }));
+
 /* журнал/чат можно свернуть: остаётся узкая полоска с кнопкой */
 let sideTouched = false;
 function applySide(hidden) {
@@ -1502,6 +1549,8 @@ function init() {
   if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener("change", onLayoutModeChange);
   fitStage();
   applyTopbarLabels();
+  updateFsBtn();
+  on("fs-btn", "click", toggleFullscreen);
 
   applySide(localStorage.getItem(SIDE_KEY) === "1" ||
             (localStorage.getItem(SIDE_KEY) === null && isMobile()));

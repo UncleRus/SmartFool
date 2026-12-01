@@ -14,6 +14,7 @@ import tempfile
 
 BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RES = os.path.join(BASE, "android", "app", "src", "main", "res")
+WEB = os.path.join(BASE, "static", "icons")
 BACK = os.path.join(BASE, "static", "cards", "back.svg")
 
 TMP = tempfile.mkdtemp(prefix="durak-icon-", dir=os.environ.get("ICON_TMPDIR") or "/tmp/opencode")
@@ -130,6 +131,13 @@ def main():
         out_dir = os.path.join(RES, f"drawable-{density}")
         os.makedirs(out_dir, exist_ok=True)
         render(foreground, os.path.join(out_dir, "ic_launcher_fg.png"), size)
+
+    # иконки для веб-приложения: по ним браузер делает ярлык на главном экране,
+    # который открывается без адресной строки
+    os.makedirs(WEB, exist_ok=True)
+    for size in (192, 512):
+        render(legacy, os.path.join(WEB, f"icon-{size}.png"), size)
+    render(legacy, os.path.join(WEB, "icon-maskable-512.png"), 512)
 
     render(legacy, os.path.join(TMP, "preview.png"), 512)
     print("иконка собрана:", TMP)

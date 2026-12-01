@@ -2,8 +2,14 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1512">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Умный дурак">
   <title>Умный дурак</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon-192.png">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -40,6 +46,22 @@
       <span class="spacer"></span>
       <span class="pill" id="deck-pill"></span>
       <span class="topbar-actions">
+        <button id="fs-btn" class="ghost only-browser" title="Во весь экран" aria-pressed="false">
+          <svg class="ic-expand" viewBox="0 0 24 24" width="16" height="16" fill="none"
+               stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 3.5H20.5V9.5"/>
+            <path d="M20.5 3.5L13.5 10.5"/>
+            <path d="M9.5 20.5H3.5V14.5"/>
+            <path d="M3.5 20.5L10.5 13.5"/>
+          </svg>
+          <svg class="ic-collapse" viewBox="0 0 24 24" width="16" height="16" fill="none"
+               stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.5 3.5L14.5 9.5"/>
+            <path d="M14.5 5.5V9.5H18.5"/>
+            <path d="M3.5 20.5L9.5 14.5"/>
+            <path d="M9.5 18.5V14.5H5.5"/>
+          </svg>
+        </button>
         <button id="journal-open" class="ghost mobile-only">Журнал</button>
         <button id="help-btn" class="ghost help-open">Правила</button>
         <button id="score-btn" class="ghost">Таблица счёта</button>

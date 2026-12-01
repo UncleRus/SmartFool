@@ -251,6 +251,20 @@ check("сеть: отдаёт только приватные адреса",
       all(not a.startswith(("127.", "0.", "8.8.")) for a in net.get("addresses", [])) and "port" in net,
       str(net))
 
+# манифест веб-приложения: без него ярлык с главного экрана открывается
+# с адресной строкой и вкладками
+resp = client.get("/manifest.webmanifest")
+manifest_ok = (resp.status_code == 200
+               and resp.headers.get("content-type", "").startswith("application/manifest+json"))
+try:
+    import json as _json
+    data = _json.loads(resp.text)
+    manifest_ok = manifest_ok and data.get("display") == "fullscreen" and bool(data.get("icons"))
+except Exception:
+    manifest_ok = False
+check("манифест: открывается во весь экран и содержит значки", manifest_ok,
+      resp.headers.get("content-type", ""))
+
 run_sh = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.sh"), encoding="utf-8").read()
 check("FIND-010: по умолчанию слушаем только localhost",
       'HOST:-127.0.0.1' in run_sh and "--ws-max-size" in run_sh and "--no-server-header" in run_sh)

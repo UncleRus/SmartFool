@@ -103,6 +103,15 @@ async def index(request: Request) -> FileResponse:
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
+async def manifest(request: Request) -> FileResponse:
+    """Манифест веб-приложения: по нему ярлык на главном экране открывается
+    во весь экран, без адресной строки и вкладок."""
+    return FileResponse(
+        os.path.join(STATIC_DIR, "manifest.webmanifest"),
+        media_type="application/manifest+json",
+    )
+
+
 async def health(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "version": APP_VERSION, "rooms": len(manager.rooms)})
 
@@ -325,6 +334,7 @@ async def _on_disconnect(session: Session) -> None:
 app = Starlette(
     routes=[
         Route("/", index),
+        Route("/manifest.webmanifest", manifest),
         Route("/api/health", health),
         Route("/api/net", net_info),
         Route("/api/qr.svg", qr_svg),
