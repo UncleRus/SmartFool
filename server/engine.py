@@ -351,7 +351,6 @@ class DurakGame:
             self._do_throw(p, action.get("cards", []))
         elif self.phase == PHASE_THROW and t == "pass":
             self._do_pass(p)
-            self._auto_pass()
         else:
             raise GameError("Недопустимое действие в текущей фазе")
 
@@ -413,36 +412,18 @@ class DurakGame:
         self.pass_count = 0
         self.phase = PHASE_DEFEND
 
-    def _do_pass(self, p: int, auto: bool = False) -> None:
+    def _do_pass(self, p: int) -> None:
         self.pass_count += 1
         order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
         if not order or self.pass_count >= len(order):
             self._log(f"{self.name(p)} — пас. Все сказали «пас».")
             self._end_turn("bito")
             return
-        self._log(f"{self.name(p)} — нечего подкидывать, пас." if auto else f"{self.name(p)} — пас.")
+        self._log(f"{self.name(p)} — пас.")
         self.throw_order = order
         cand = [q for q in self._cw(p)[1:] if q in order]
         self.throw_pos = order.index(cand[0]) if cand else 0
         self.phase = PHASE_THROW
-
-    def _can_throw(self, p: int) -> bool:
-        """Есть ли у игрока чем подкинуть: любое достоинство со стола и место под лимитом."""
-        if len(self.table) >= self.limit:
-            return False
-        ranks = self.table_ranks()
-        return any(c["rank"] in ranks for c in self.hands[p])
-
-    def _auto_pass(self) -> None:
-        """Нечего подкидывать — нажимать «Пас» вручную незачем: пасуем сами,
-        пока право подкида не дойдёт до игрока, которому есть чем подкинуть."""
-        for _ in range(self.n + 1):
-            if self.phase != PHASE_THROW:
-                return
-            p = self.current
-            if p is None or self._can_throw(p):
-                return
-            self._do_pass(p, auto=True)
 
     def _defense_complete(self) -> None:
         # Право подкидывать переходит к другому игроку только по «пасу»
@@ -455,7 +436,6 @@ class DurakGame:
             self._next_thrower(after=None)
         else:
             self.phase = PHASE_THROW
-            self._auto_pass()
 
     def _next_thrower(self, after: int | None) -> None:
         order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
@@ -470,7 +450,6 @@ class DurakGame:
             self.throw_pos = order.index(cand[0]) if cand else 0
         self.pass_count = 0
         self.phase = PHASE_THROW
-        self._auto_pass()
 
     # ------------------------------------------------------------------ #
     # окончание хода
