@@ -493,3 +493,11 @@ table.rules-table th { background: rgba(18, 54, 38, .55); font-weight: 600; }
   .join-box { flex-direction: column; align-items: flex-start; gap: 8px; }
   .join-text { width: 100%; }
 }
+
+/* первый ход первого кона: показ младшего козыря */
+.fm-row { display: flex; gap: 14px; align-items: center; margin: 4px 0 10px; }
+.fm-card { width: 84px; height: auto; border-radius: 8px; box-shadow: 0 6px 16px rgba(0,0,0,.5); flex: 0 0 auto; }
+.fm-text p { margin: 0 0 6px; }
+.fm-wait { margin: 0; color: var(--muted); font-size: 13px; }
+.tag.first { color: var(--accent); border-color: rgba(240,180,41,.45); }
+@media (max-width: 560px) { .fm-card { width: 62px; } }

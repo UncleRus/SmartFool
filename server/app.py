@@ -266,6 +266,7 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
                 seat2.connected = False
         await room.send_state()
         if room.state == "playing":
+            await room.sync_first()
             await room.sync_break()
             room.kick_bots()
 
@@ -316,6 +317,7 @@ async def _on_disconnect(session: Session) -> None:
         # в игре место остаётся, им управляет бот (подмена человека)
         if room.game is not None and not room.game.finished:
             await room.send_state()
+            await room.sync_first()
             await room.sync_break()
             room.kick_bots()
 

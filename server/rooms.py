@@ -11,7 +11,7 @@ import random
 import secrets
 
 from .ai import bot_choose
-from .engine import DurakGame, GameError, PHASE_BREAK
+from .engine import DurakGame, GameError, PHASE_BREAK, PHASE_FIRST
 from .security import (
     MAX_BOT_DELAY,
     MAX_CHAT_HISTORY,
@@ -248,6 +248,7 @@ class Room:
         )
         self.state = "playing"
         await self.send_state()
+        await self.sync_first()
         self.kick_bots()
 
     async def back_to_lobby(self) -> None:
@@ -285,6 +286,31 @@ class Room:
                 return
         if self._break_task is None or self._break_task.done():
             self._break_task = asyncio.create_task(self._break_timer())
+
+    # ------------------------------------------------------------------ #
+    # первый ход первого кона: ждём, что игроки увидели младший козырь
+    # ------------------------------------------------------------------ #
+    async def sync_first(self) -> None:
+        g = self.game
+        if g is None or g.finished or g.phase != PHASE_FIRST:
+            return
+        changed = False
+        for i in range(g.n):
+            if i not in g.first_ready and self._is_bot_seat(i):
+                g.mark_first_ready(i)  # боты не ждут: их место уже на экране
+                changed = True
+        if g.all_first_ready():
+            async with self._lock:
+                if self.game is g and g.phase == PHASE_FIRST:
+                    g.start_first_turn()
+                    self._turn_seq += 1
+                    changed = True
+            if changed:
+                await self.send_state()
+            self.kick_bots()
+            return
+        if changed:
+            await self.send_state()
 
     async def _break_timer(self) -> None:
         """Через отведённую паузу кон начинается сам — даже если кто-то не подтвердил."""
@@ -344,6 +370,9 @@ class Room:
                     await self.send_state()
                 if self.game.finished:
                     break
+                await self.sync_first()
+                if self.game.phase == PHASE_FIRST:
+                    break
                 await self.sync_break()
         except asyncio.CancelledError:
             raise
@@ -383,6 +412,9 @@ class Room:
             self._turn_seq += 1
             await self.send_state()
         if self.game.finished:
+            return
+        await self.sync_first()
+        if self.game.phase == PHASE_FIRST:
             return
         await self.sync_break()
         self.kick_bots()

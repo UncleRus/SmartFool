@@ -14,7 +14,7 @@ import sys
 # запускаем из корня проекта и без PYTHONPATH
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from server.cards import beats
+from server.cards import beats, rank_strength
 from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS
 from server.ai import bot_choose
 
@@ -130,6 +130,64 @@ def check_throw_priority() -> None:
     g.apply(2, {"type": "pass"})
     assert g.current == 0, "после паса бота круг не вернулся к заходившему"
 
+
+
+def check_first_move():
+    """Первый ход первого кона: младший козырь показан всем и ждёт подтверждения."""
+    for seed in range(40):
+        g = DurakGame(
+            [{"id": "a", "name": "Человек", "is_bot": False},
+             {"id": "b", "name": "Бот 1", "is_bot": True},
+             {"id": "c", "name": "Бот 2", "is_bot": True}],
+            seed=seed,
+        )
+        assert g.phase == "first", g.phase
+        v = g.view(0)
+        fm = v["first_move"]
+        assert fm is not None
+        assert fm["player"] == g.attacker
+        assert fm["card"]["suit"] == g.trump
+        # это действительно младший козырь из всех козырей на руках
+        hands = g.hands
+        trumps = [(rank_strength(c["rank"]), p) for p in range(g.n) for c in hands[p]
+                  if c["suit"] == g.trump]
+        best = min(t for t, _ in trumps)
+        assert rank_strength(fm["card"]["rank"]) == best
+        assert fm["player"] in {p for t, p in trumps if t == best}
+        # без подтверждения ходить нельзя
+        try:
+            g.apply(0, {"type": "attack", "cards": [g.hands[0][0]["id"]]})
+        except GameError:
+            pass
+        else:
+            raise AssertionError("ход до подтверждения прошёл")
+        assert g.legal(0)["ready"]["can_ready"] is True
+        g.apply(0, {"type": "ready"})
+        assert g.phase == "attack", g.phase
+        assert g.view(0)["first_move"] is None
+    print("первый ход: младший козырь показан и ждёт подтверждения: ok")
+
+    # после кона с ничьей правило то же: младший козырь, тот же сдатчик
+    for seed in range(20):
+        g = DurakGame(
+            [{"id": "a", "name": "Человек", "is_bot": False},
+             {"id": "b", "name": "Бот 1", "is_bot": True},
+             {"id": "c", "name": "Бот 2", "is_bot": True}],
+            num_rounds=5, seed=seed,
+        )
+        g.apply(0, {"type": "ready"})
+        dealer_before = g.dealer
+        g._finish_round(None)               # ничья: Дурака нет
+        g.start_pending_round()             # начинается следующий кон
+        assert g.dealer == dealer_before, (g.dealer, dealer_before)
+        assert g.phase == "first", g.phase
+        fm = g.view(0)["first_move"]
+        assert fm is not None and fm["card"]["suit"] == g.trump
+        trumps = [(rank_strength(c["rank"]), p) for p in range(g.n) for c in g.hands[p]
+                  if c["suit"] == g.trump]
+        best = min(t for t, _ in trumps)
+        assert rank_strength(fm["card"]["rank"]) == best
+    print("после ничьей: младший козырь и прежний сдатчик: ok")
 
 
 def check_mixed_throw() -> None:
@@ -406,6 +464,7 @@ def check_seat_limit() -> None:
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
+    check_first_move()
     print("приоритет подкидывания у заходившего: ok")
     check_mixed_throw()
     print("подкидывание карт разных достоинств: ok")

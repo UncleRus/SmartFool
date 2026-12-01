@@ -64,8 +64,8 @@ def main() -> int:
             st = msg
             if st.get("finished"):
                 continue
-            if st.get("phase") == "break":
-                # кон окончен: подтверждаем следующий, иначе ждём минуту
+            if st.get("phase") in ("break", "first"):
+                # пауза или показ младшего козыря: подтверждаем
                 ws.send_json({"type": "action", "action": {"type": "ready"}})
                 continue
             mine = st["current"] == st["you"]

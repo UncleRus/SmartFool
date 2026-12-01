@@ -28,7 +28,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def policy(state: dict):
     if state.get("finished"):
         return None
-    if state.get("phase") == "break":
+    if state.get("phase") in ("break", "first"):
         return {"type": "ready"}
     if state.get("current") != state.get("you"):
         return None
@@ -79,8 +79,8 @@ async def pump(ws, name, box, stop, disconnect_after=None):
 def state_turn_mine(state: dict) -> bool:
     if state.get("finished"):
         return False
-    if state.get("phase") == "break":
-        # следующий кон подтверждает любой человек за столом, а не «текущий»
+    if state.get("phase") in ("break", "first"):
+        # паузу и показ младшего козыря подтверждает любой человек за столом
         ready = (state.get("legal") or {}).get("ready") or {}
         return bool(ready.get("can_ready"))
     return state.get("current") == state.get("you")

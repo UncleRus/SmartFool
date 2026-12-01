@@ -36,8 +36,8 @@ app_module.limiter = _Permissive()
 def human_move(state: dict) -> dict | None:
     if state.get("finished"):
         return None
-    if state.get("phase") == "break":
-        # кон окончен: подтверждаем следующий (иначе ждём таймаут паузы)
+    if state.get("phase") in ("break", "first"):
+        # пауза между конами или показ младшего козыря: подтверждаем
         return {"type": "ready"}
     if state.get("current") != state.get("you"):
         return None

@@ -339,6 +339,13 @@ function statusLine() {
       ? "Кон окончен. Следующий — после подтверждения: " + wait.join(", ")
       : "Кон окончен";
   }
+  if (state.phase === "first") {
+    const fm = state.first_move;
+    if (!fm) return "Первый ход";
+    return fm.player === state.you
+      ? `Первый ход: младший козырь ${cardLabel(fm.card)} у вас. Подтвердите`
+      : `Первый ход за ${nameOf(fm.player)}: младший козырь ${cardLabel(fm.card)}`;
+  }
   if (state.phase === "attack") return myTurn ? "Ваш заход: выберите карту" : "Заходит " + nameOf(state.attacker);
   if (state.phase === "defend") return myTurn ? "Отбивайтесь или берите карты" : nameOf(state.defender) + " отбивается";
   if (state.phase === "throw") return myTurn ? "Подкидывайте карты или жмите «Пас»" : "Подкидывает " + nameOf(state.current);
@@ -398,6 +405,7 @@ function renderState() {
 
   renderScene();
   renderActions();
+  renderFirstMove();
   setStatus(statusLine());
   renderLog();
 }
@@ -660,7 +668,7 @@ function seatElement(p, i) {
   d.dataset.i = String(i);
   if (i === state.you) d.classList.add("me");
   if (i === state.current && !state.finished) d.classList.add("turn");
-  const inPlay = !state.finished && state.phase !== "break";
+  const inPlay = !state.finished && state.phase !== "break" && state.phase !== "first";
   /* цветной абрис: красный — атакует, зелёный — защищается,
      синий — подкидывает (временно, пока у него право подкида),
      серый — в прошлом ходу взял карты и пропустил ход */
@@ -688,12 +696,15 @@ function seatElement(p, i) {
 
   const bd = document.createElement("div");
   if (!p.in_kon) bd.appendChild(tag("вышел из кона"));
-  if (i === state.attacker && p.in_kon && inPlay) bd.appendChild(tag("заходит", "atk"));
+  if (state.phase === "first" && state.first_move && i === state.first_move.player) {
+    bd.appendChild(tag("первый ход", "first"));
+  } else if (i === state.attacker && p.in_kon && inPlay) bd.appendChild(tag("заходит", "atk"));
   else if (i === state.defender && p.in_kon && inPlay) bd.appendChild(tag("защищается", "def"));
   else if (i === state.thrower && p.in_kon && inPlay) bd.appendChild(tag("подкидывает", "thr"));
   else if (i === state.took && p.in_kon && inPlay) bd.appendChild(tag("взял карты", "took"));
   const role = i === state.attacker || i === state.defender ||
-    i === state.took || i === state.thrower;
+    i === state.took || i === state.thrower ||
+    (state.phase === "first" && state.first_move && i === state.first_move.player);
   if (p.is_bot && !role) bd.appendChild(tag("бот"));
   if (!p.connected) bd.appendChild(tag("офлайн"));
   if (bd.children.length) d.appendChild(bd);
@@ -1171,6 +1182,36 @@ function breakCanReady() {
   return !(state.ready || []).includes(state.you);
 }
 
+/* Первый ход первого кона: показываем всем младший козырь и ждём подтверждения */
+function renderFirstMove() {
+  const modal = $("first-move");
+  const fm = state && !state.finished ? state.first_move : null;
+  if (!fm) {
+    if (!modal.classList.contains("hidden")) modal.classList.add("hidden");
+    return;
+  }
+  const mine = fm.player === state.you;
+  const h2 = $("first-move").querySelector("h2");
+  h2.textContent = state.round_no > 1 ? `Кон ${state.round_no}: первый ход` : "Первый ход";
+  const who = mine ? "у вас" : `у игрока <b>${escapeHtml(nameOf(fm.player))}</b>`;
+  const wait = state.first_waiting || [];
+  const done = (state.first_ready || []).includes(state.you);
+  $("first-move-body").innerHTML = `
+    <div class="fm-row">
+      <img class="fm-card" src="${cardFile(fm.card)}" alt="${cardLabel(fm.card)}">
+      <div class="fm-text">
+        <p>Младший козырь — <b>${cardLabel(fm.card)}</b> — ${who}. Первый ход за ${mine ? "вами" : "этим игроком"}.</p>
+        <p class="fm-wait">${wait.length
+          ? "Ждём подтверждения: <b>" + wait.map(escapeHtml).join(", ") + "</b>"
+          : "Все подтвердили — начинаем…"}</p>
+      </div>
+    </div>`;
+  modal.classList.remove("hidden");
+  const btn = $("first-move-ok");
+  btn.disabled = done;
+  btn.textContent = done ? "Ждём остальных…" : (mine ? "Понятно, хожу" : "Понятно");
+}
+
 function updateBreakUi() {
   const foot = $("round-end-foot");
   if (!state || state.phase !== "break") {
@@ -1315,6 +1356,12 @@ function init() {
   on("join-modal", "click", (e) => { if (e.target === $("join-modal")) $("join-modal").classList.add("hidden"); });
   on("score-close", "click", () => $("score").classList.add("hidden"));
   on("score", "click", (e) => { if (e.target === $("score")) $("score").classList.add("hidden"); });
+  on("first-move-ok", "click", () => {
+    const btn = $("first-move-ok");
+    btn.disabled = true;
+    btn.textContent = "Ждём остальных…";
+    send({ type: "action", action: { type: "ready" } });
+  });
   on("round-end-close", "click", () => {
     /* в паузе кнопка подтверждает следующий кон; после неё модалку закрываем сами,
        когда придёт состояние нового кона */

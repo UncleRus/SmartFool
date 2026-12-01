@@ -41,6 +41,8 @@ SHORT_BREAK = 1.2   # для теста: пауза 1.2 с вместо мину
 def human_move(state: dict) -> dict | None:
     if state.get("finished") or state.get("phase") == "break":
         return None
+    if state.get("phase") == "first":
+        return {"type": "ready"}
     if state.get("current") != state.get("you"):
         return None
     phase = state["phase"]
