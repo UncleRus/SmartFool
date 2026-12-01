@@ -61,6 +61,10 @@ let state = null;
    на столе в предыдущем состоянии (их возврат в руку идёт не от колоды) */
 let drawnSeq = -1;
 let prevTableIds = new Set();
+let prevHandIds = new Set();
+let prevCardIds = new Set();
+/* рубашки добора живут вне списка сцены: их нельзя сносить при перерисовке */
+const drawGhosts = new Set();
 const MAX_SEATS = 8;
 let lastPlayers = [];
 let sel = new Set();
@@ -225,7 +229,9 @@ function whenSceneIdle(fn) {
   const t0 = performance.now();
   const step = () => {
     const now = performance.now();
-    if ((!eng.busy() && now - t0 >= 90) || now - t0 > 1200) { fn(); return; }
+    /* добор шести карт идёт ~1,6 с — ждём сцены дольше, иначе следующее
+       состояние обрежет анимацию на середине */
+    if ((!eng.busy() && now - t0 >= 90) || now - t0 > 2600) { fn(); return; }
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
@@ -233,6 +239,14 @@ function whenSceneIdle(fn) {
 
 function applyState(msg) {
   const prevPhase = state && state.phase;
+  if (state && Array.isArray(state.hand)) {
+    prevHandIds = new Set(state.hand.map((c) => c.id));
+    prevCardIds = new Set(prevHandIds);
+    for (const sl of state.table || []) {
+      if (sl.attack) prevCardIds.add(sl.attack.id);
+      if (sl.defense) prevCardIds.add(sl.defense.id);
+    }
+  }
   if (state && Array.isArray(state.table)) {
     prevTableIds = new Set();
     for (const sl of state.table) {
@@ -986,6 +1000,27 @@ function renderScene() {
   const handY = GEO.ringH + GEO.gap + GEO.statusH + GEO.gap + GEO.labelH;
   /* добор: в этом состоянии кому-то пришли карты из колоды */
   const freshDraw = state.draw_seq !== drawnSeq && Array.isArray(state.draws) && state.draws.length > 0;
+  /* очередь добора: карты вылетают из колоды по одной, чтобы было видно,
+     сколько их и кому они достаются; все игроки идут в одной очереди */
+  const DRAW_DUR = 520, DRAW_STEP = 220, DRAW_AFTER_FLIGHT = 430;
+  /* добор начинается только после того, как карты прошлого хода улетели
+     в отбой или к тому, кто их забрал: сначала сцена заканчивает тот полёт */
+  const inNewScene = new Set([...(state.hand || []).map((c) => c.id)]);
+  for (const sl of state.table || []) {
+    if (sl.attack) inNewScene.add(sl.attack.id);
+    if (sl.defense) inNewScene.add(sl.defense.id);
+  }
+  let leaving = false;
+  for (const id of prevCardIds) if (!inNewScene.has(id)) { leaving = true; break; }
+  const drawBase = leaving && !REDUCED_MOTION ? DRAW_AFTER_FLIGHT : 0;
+  const drawPlan = [];
+  if (freshDraw) {
+    for (const d of state.draws) {
+      for (let k = 0; k < d.count; k++) drawPlan.push({ player: d.player, n: k });
+    }
+  }
+  const myStart = drawPlan.findIndex((x) => x.player === state.you);
+  let myNew = 0;
   /* откуда появляется новая карта в руке: из колоды, если добрана,
      или из центра стола, если её только что забрали оттуда */
   const handFrom = (card) => {
@@ -994,7 +1029,12 @@ function renderScene() {
       return { x: GEO.w / 2 - GEO.cw / 2, y: GEO.ringH / 2 - GEO.ch / 2,
                w: GEO.cw, h: GEO.ch };
     }
-    if (freshDraw) return { x: deckX0, y: handY, w: pileW0, h: pileH0 };
+    if (freshDraw && !prevHandIds.has(card.id)) {
+      const slot = (myStart < 0 ? 0 : myStart) + myNew;
+      myNew += 1;
+      return { x: deckX0, y: handY, w: pileW0, h: pileH0,
+               delay: drawBase + slot * DRAW_STEP };
+    }
     return null;
   };
   const allowedRanks = allowedSelectRanks();
@@ -1018,9 +1058,11 @@ function renderScene() {
     if (myTurn && !ok) classes.push("dim");
     const cx = 6 + x0 + i * step;
     const cy = handY - (sel.has(card.id) ? 12 : 0);
+    const fr = handFrom(card);
     add({ id: "card-" + card.id, kind: "img", layer: "cards", src: cardFile(card),
-          x: cx, y: cy, from: handFrom(card),
-          w: GEO.cw, h: GEO.ch, z: 400 + i, angle: 0, animate: REDUCED_MOTION ? 0 : 260,
+          x: cx, y: cy, from: fr, delay: fr && fr.delay ? fr.delay : 0,
+          w: GEO.cw, h: GEO.ch, z: 400 + i, angle: 0,
+          animate: REDUCED_MOTION ? 0 : (fr && fr.delay != null ? DRAW_DUR : 260),
           className: classes.join(" "),
           onClick: () => onHandClick(card, ok) });
     /* козырь помечается отдельной золотой планкой под картой, с зазором */
@@ -1086,24 +1128,23 @@ function renderScene() {
     }
   }
 
-  eng.apply(objs, { keep });
+  eng.apply(objs, { keep: new Set([...keep, ...drawGhosts]) });
 
   /* добор у соперников: карт в их руке на сцене нет, поэтому показываем
      рубашки, летящие от колоды к месту игрока и тающие там */
   if (freshDraw && !REDUCED_MOTION) {
-    for (const d of state.draws) {
-      if (d.player === state.you) continue;   /* свои карты уже летят в руку */
-      const st = GEO.seats[d.player];
-      if (!st) continue;
+    drawPlan.forEach((step, idx) => {
+      if (step.player === state.you) return;   /* свои карты уже летят в руку */
+      const st = GEO.seats[step.player];
+      if (!st) return;
       const gw = Math.round(GEO.cw * 0.6), gh = Math.round(GEO.ch * 0.6);
-      for (let k = 0; k < Math.min(6, d.count); k++) {
-        const id = `draw-${state.draw_seq}-${d.player}-${k}`;
-        eng.set(id, { kind: "img", src: "/static/cards/back.svg", layer: "cards",
-                      x: deckX0, y: handY, w: gw, h: gh, z: 700 });
-        eng.retire(id, { x: st.x - gw / 2, y: st.y - gh / 2, w: gw, h: gh, fade: true },
-          380 + k * 60);
-      }
-    }
+      const id = `draw-${state.draw_seq}-${step.player}-${step.n}`;
+      drawGhosts.add(id);
+      eng.set(id, { kind: "img", src: "/static/cards/back.svg", layer: "cards",
+                    x: deckX0, y: handY, w: gw, h: gh, z: 700 });
+      eng.retire(id, { x: st.x - gw / 2, y: st.y - gh / 2, w: gw, h: gh, fade: true },
+        DRAW_DUR, drawBase + idx * DRAW_STEP);
+    });
   }
   drawnSeq = state.draw_seq;
   renderPairlineLast();

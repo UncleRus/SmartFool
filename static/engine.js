@@ -155,7 +155,8 @@
           if (fr.h) o.h = fr.h;
           this._place(o);
           this.tweens.set(id, {
-            t0: performance.now(), dur: dur0, ease: EASE[props.ease || "out"],
+            t0: performance.now() + Math.max(0, props.delay || 0),
+            dur: dur0, ease: EASE[props.ease || "out"],
             from: { x: o.x, y: o.y, w: o.w, h: o.h },
             to: { x: props.x || 0, y: props.y || 0, w: props.w || o.w, h: props.h || o.h }, o,
           });
@@ -210,7 +211,8 @@
       const dur = props.animate == null ? 0 : props.animate;
       if (moved && dur > 0) {
         this.tweens.set(id, {
-          t0: performance.now(), dur, ease: EASE[props.ease || "out"],
+          t0: performance.now() + Math.max(0, props.delay || 0),
+          dur, ease: EASE[props.ease || "out"],
           from: { x: o.x, y: o.y, w: o.w, h: o.h }, to: target, o,
         });
         o.flying = true;
@@ -224,13 +226,13 @@
     }
 
     /* увести объект и убрать: карта, которую забрали в отбой, улетает к месту */
-    retire(id, to, dur) {
+    retire(id, to, dur, delay) {
       const o = this.objects.get(id);
       if (!o) return;
       o.onClick = null;
       if (!dur) { this.remove(id); return; }
       this.tweens.set(id, {
-        t0: performance.now(), dur, ease: EASE.inOut,
+        t0: performance.now() + Math.max(0, delay || 0), dur, ease: EASE.inOut,
         from: { x: o.x, y: o.y, w: o.w, h: o.h },
         to: { x: to.x, y: to.y, w: to.w, h: to.h },
         o, done: () => this.remove(id),
@@ -260,7 +262,14 @@
         this.raf = 0;
         let alive = false;
         for (const [id, tw] of [...this.tweens]) {
-          const k = Math.min(1, (now - tw.t0) / tw.dur);
+          /* отложенные анимации (очередь добора): объект ждёт своей очереди невидимым */
+          if (now < tw.t0) {
+            if (!tw.hidden) { tw.hidden = true; tw.o.el.style.opacity = "0"; }
+            alive = true;
+            continue;
+          }
+          if (tw.hidden) { tw.hidden = false; tw.o.el.style.opacity = ""; }
+          const k = Math.max(0, Math.min(1, (now - tw.t0) / tw.dur));
           const e = tw.ease(k);
           const o = tw.o;
           o.x = tw.from.x + (tw.to.x - tw.from.x) * e;
