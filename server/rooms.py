@@ -330,6 +330,8 @@ class Room:
                 g.start_pending_round()
                 self._turn_seq += 1
                 await self.send_state()
+            # новый кон после ничьей начинается с показа младшего козыря
+            await self.sync_first()
             self.kick_bots()
         except asyncio.CancelledError:
             raise
