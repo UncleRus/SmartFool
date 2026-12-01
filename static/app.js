@@ -643,11 +643,33 @@ function computeGeo() {
     : 158;
 }
 
+/* настоящая высота плашки места: у чужого места есть веер рубашек и строка
+   роли, поэтому она выше расчётной — по ней и ставится кольцо, иначе верхнее
+   место вылезает за край доски и его верхний край срезается */
+let seatProbe = null;
+function measuredSeatH() {
+  const key = [GEO.seatW, GEO.touch, isMobile()].join("|");
+  if (seatProbe && seatProbe.key === key) return seatProbe.h;
+  const fake = { name: "Проверка", hand_count: 9, bita_count: 0, score: 0,
+                 is_bot: true, connected: true, in_kon: true };
+  const el = seatElement(fake, 998);
+  el.style.cssText += ";position:absolute;left:-9999px;top:0;visibility:hidden;" +
+    "pointer-events:none;width:" + GEO.seatW + "px";
+  $("board").appendChild(el);
+  const h = Math.round(el.offsetHeight);
+  el.remove();
+  seatEls.delete(998);
+  seatProbe = { key, h };
+  return h;
+}
+
 /* места по кругу: своё — внизу, дальше по часовой стрелке */
 function layoutSeats(n, you) {
   const W = GEO.w, H = GEO.ringH;
   const sw = n > 6 ? Math.round(GEO.seatW * 0.88) : GEO.seatW;
-  const sh = GEO.seatH;
+  /* плашка выше расчётного seatH (веер рубашек, строка роли) — берём наибольшую
+     из расчётной и настоящей, чтобы верхнее место не срезалось краем доски */
+  const sh = Math.max(GEO.seatH, measuredSeatH());
   const rx = Math.max(sw / 2 + 2, W / 2 - sw / 2 - 4);
   const ry = Math.max(sh / 2 + 2, H / 2 - sh / 2 - 4);
   const cx = W / 2, cy = H / 2;
@@ -656,7 +678,9 @@ function layoutSeats(n, you) {
     const th = Math.PI / 2 + (2 * Math.PI * (((i - you) % n + n) % n)) / n;
     out.push({
       x: Math.round(cx + rx * Math.cos(th)),
-      y: Math.round(cy + ry * Math.sin(th)),
+      /* клампим по кольцу: на низком окне эллипс сжимается, и место не должно
+         уезжать за верхний или нижний край доски */
+      y: Math.round(Math.max(sh / 2 + 2, Math.min(H - sh / 2 - 2, cy + ry * Math.sin(th)))),
       w: sw, h: sh,
     });
   }
@@ -948,6 +972,14 @@ function drawArrow(svg) {
 
 function renderScene() {
   const eng = sceneEngine();
+  /* доска могла измениться без события resize: шапка перенеслась на вторую
+     строку, подгрузился шрифт, открылась панель. Тогда пересчитываем сетку,
+     иначе кольцо окажется выше доски и нижний ряд уедет за экран */
+  const boardH = $("board").clientHeight;
+  if (boardH > 0 && Math.abs(boardH - GEO.h) > 2) {
+    computeGeo();
+    applyGeo();
+  }
   const objs = [];
   const ids = new Set();
 

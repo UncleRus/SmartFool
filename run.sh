@@ -13,7 +13,7 @@ fi
 # По умолчанию слушаем только локальный интерфейс: сервер не виден из сети.
 # Для игры с других устройств задайте HOST=0.0.0.0 (см. README, «Доступ из сети»).
 HOST="${HOST:-127.0.0.1}"
-PORT="${PORT:-8000}"
+PORT="${PORT:-8765}"
 echo "Открой http://localhost:${PORT}  (Ctrl+C для остановки)"
 exec ./.venv/bin/python -m uvicorn server.app:app \
   --host "$HOST" --port "$PORT" \
