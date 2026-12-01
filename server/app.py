@@ -47,6 +47,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from .engine import GameError
 from .netinfo import local_addresses
 from .rooms import RoomManager
+from .version import APP_VERSION
 from .security import (
     LIMIT_ACTION,
     LIMIT_CHAT,
@@ -103,7 +104,7 @@ async def index(request: Request) -> FileResponse:
 
 
 async def health(request: Request) -> JSONResponse:
-    return JSONResponse({"ok": True, "rooms": len(manager.rooms)})
+    return JSONResponse({"ok": True, "version": APP_VERSION, "rooms": len(manager.rooms)})
 
 
 async def net_info(request: Request) -> JSONResponse:

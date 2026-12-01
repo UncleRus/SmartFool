@@ -24,6 +24,9 @@ BUILD_TYPE="${BUILD_TYPE:-debug}"
 
 step=0
 STEPS=5
+APP_VERSION="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$ROOT/server/version.py" | head -1)"
+APP_VERSION="${APP_VERSION:-1.0.0}"
+
 say() { step=$((step + 1)); printf '\n== Шаг %d/%d — %s\n' "$step" "$STEPS" "$*"; }
 die() { printf '\nОШИБКА: %s\n' "$*" >&2; exit 1; }
 
@@ -77,11 +80,11 @@ say "сборка APK ($BUILD_TYPE)"
 export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" JAVA_HOME
 cd "$ANDROID_DIR"
 if [ "$BUILD_TYPE" = "release" ]; then
-  "$GRADLE_BIN" assembleRelease
+  "$GRADLE_BIN" -PappVersion="$APP_VERSION" assembleRelease
   # подпись отладочным ключом даёт app-release.apk; без неё — unsigned
   APK="$APK_DIR/release/app-release.apk"
 else
-  "$GRADLE_BIN" assembleDebug
+  "$GRADLE_BIN" -PappVersion="$APP_VERSION" assembleDebug
   APK="$APK_DIR/debug/app-debug.apk"
 fi
 [ -f "$APK" ] || APK="$APK_DIR/release/app-release-unsigned.apk"

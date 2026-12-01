@@ -77,8 +77,8 @@ def check_throw_priority() -> None:
     g.phase = PHASE_ATTACK
     g.table = []
     g.hands = [
-        [find("s", "6"), find("h", "6"), find("d", "9")],
-        [find("s", "7"), find("h", "8"), find("d", "8")],
+        [find("s", "6"), find("h", "6"), find("c", "6"), find("c", "8")],
+        [find("s", "7"), find("h", "8"), find("d", "8"), find("c", "9")],
         [find("d", "6"), find("s", "8")],
     ]
     g.in_kon = [True, True, True]
@@ -129,6 +129,55 @@ def check_throw_priority() -> None:
 
     g.apply(2, {"type": "pass"})
     assert g.current == 0, "после паса бота круг не вернулся к заходившему"
+
+
+
+def check_auto_pass() -> None:
+    """Нечего подкидывать — «пас» нажимается сам (жалоба m08447).
+
+    После отбоя право подкидывать возвращается заходившему; если у него нет ни
+    одной карты достоинством со стола, сервер пасует за него и передаёт право
+    дальше, а когда нечего подкинуть никому — закрывает ход.
+    """
+    from server.cards import build_deck
+    from server.engine import DurakGame, PHASE_ATTACK, PHASE_DEFEND
+
+    deck = build_deck(36, 1)
+    by = {(c["suit"], c["rank"]): c for c in deck}
+    find = lambda s, r: dict(by[(s, r)])
+
+    g = DurakGame(
+        [{"id": "0", "name": "Человек", "is_bot": False},
+         {"id": "1", "name": "Защитник", "is_bot": True},
+         {"id": "2", "name": "Бот 2", "is_bot": True}],
+        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=12)
+    g.trump = "c"
+    g.trump_card = find("c", "7")
+    g.attacker, g.defender = 0, 1
+    g.phase = PHASE_ATTACK
+    g.table = []
+    g.hands = [
+        [find("s", "6"), find("d", "9")],          # после захода осталась девятка
+        [find("s", "7")],
+        [find("d", "K")],                          # король тоже не подкидывается
+    ]
+    g.in_kon = [True, True, True]
+    g.bity = [[], [], []]
+    g.scores = [0, 0, 0]
+    g.limit = len(g.hands[1])
+    g.throws_started = False
+    g.throw_order = []
+    g.throw_pos = 0
+    g.pass_count = 0
+
+    atk, dfn = g.hands[0][0]["id"], g.hands[1][0]["id"]
+    g.apply(0, {"type": "attack", "cards": [atk]})
+    assert g.phase == PHASE_DEFEND
+    g.apply(1, {"type": "defend", "attack": atk, "card": dfn})
+
+    assert g.phase == PHASE_ATTACK, f"ход не закрылся сам: phase={g.phase}"
+    assert len(g.bity[1]) == 2, f"карты не ушли в отбой: {g.bity[1]}"
+    assert any("нечего подкидывать" in line for line in g.log), "в журнале нет автопаса"
 
 
 def check_mixed_throw() -> None:
@@ -405,6 +454,8 @@ def check_seat_limit() -> None:
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
+    check_auto_pass()
+    print("автопас, когда подкидывать нечего: ok")
     print("приоритет подкидывания у заходившего: ok")
     check_mixed_throw()
     print("подкидывание карт разных достоинств: ok")

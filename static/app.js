@@ -229,6 +229,9 @@ function whenSceneIdle(fn) {
 
 function applyState(msg) {
       state = msg;
+      /* выбор карт живёт только пока я сам хожу или подкидываю: после паса,
+         отбоя и чужого хода выбранные карты сбрасываются */
+      if (!(state.current === state.you && (state.phase === "attack" || state.phase === "throw"))) sel.clear();
       /* выброшенные карты не должны оставаться в выборе: после каждой отбитой
          ход подкидывания возвращается, а карта из руки уже ушла */
       if (sel.size) {
@@ -1074,7 +1077,11 @@ function renderActions() {
       send({ type: "action", action: { type: "throw", cards: [...sel] } });
       sel.clear();
     }, !sel.size, "primary"));
-    box.appendChild(btn("Пас", () => { send({ type: "action", action: { type: "pass" } }); }));
+    box.appendChild(btn("Пас", () => {
+      sel.clear();
+      send({ type: "action", action: { type: "pass" } });
+      renderScene(); renderActions();
+    }));
   }
 }
 
@@ -1259,10 +1266,23 @@ function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&a
 /* ============================ обработчики UI ============================ */
 function on(id, ev, fn) { const el = $(id); if (el) el.addEventListener(ev, fn); }
 
+async function loadVersion() {
+  try {
+    const r = await fetch("/api/health", { cache: "no-store" });
+    const j = await r.json();
+    const el = $("app-version");
+    if (el && j.version) {
+      el.textContent = "Версия " + j.version;
+      el.title = "Версия приложения";
+    }
+  } catch (e) { /* версия не критична для игры */ }
+}
+
 function init() {
   const savedName = localStorage.getItem(NAME_KEY);
   if (savedName) $("name").value = savedName;
   $("name").addEventListener("change", () => localStorage.setItem(NAME_KEY, playerName()));
+  loadVersion();
 
   /* ссылка из QR-кода: #room=CODE — подставляем код стола */
   const hashRoom = (location.hash.match(/room=([A-Za-z0-9]{4,16})/) || [])[1];

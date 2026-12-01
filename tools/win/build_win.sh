@@ -157,9 +157,13 @@ text = (
 )
 pathlib.Path(sys.argv[1]).write_text(text, encoding="utf-8", newline="")
 PY
+APP_VERSION="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$ROOT/server/version.py" | head -1)"
+APP_VERSION="${APP_VERSION:-1.0.0}"
+echo "== Версия: $APP_VERSION"
+
 # README-win.md — markdown-исходник в корне проекта; игроку кладём .txt:
 # Блокнот не умеет markdown, поэтому снимаем разметку и подчёркиваем заголовки
-python3 - "$ROOT/README-win.md" "$APP/Прочти меня.txt" <<'PY'
+python3 - "$ROOT/README-win.md" "$APP/Прочти меня.txt" "$APP_VERSION" <<'PY'
 import re, sys, pathlib
 
 src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -174,7 +178,7 @@ for line in src.splitlines():
     line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)   # [текст](ссылка)
     line = line.replace("**", "").replace("`", "")
     out.append(line.rstrip())
-text = "\n".join(out).strip() + "\n"
+text = "Умный дурак, версия " + sys.argv[3] + "\n\n" + "\n".join(out).strip() + "\n"
 pathlib.Path(sys.argv[2]).write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode("utf-8"))
 PY
 
