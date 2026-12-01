@@ -57,6 +57,10 @@ let roomName = localStorage.getItem(ROOMNAME_KEY) || null;
 let seenRounds = -1;   /* сколько конов уже показано игроку (-1 — ещё не видели состояний) */
 let room = null;
 let state = null;
+/* добор из колоды: какое состояние уже проанимировали и какие карты лежали
+   на столе в предыдущем состоянии (их возврат в руку идёт не от колоды) */
+let drawnSeq = -1;
+let prevTableIds = new Set();
 const MAX_SEATS = 8;
 let lastPlayers = [];
 let sel = new Set();
@@ -229,6 +233,13 @@ function whenSceneIdle(fn) {
 
 function applyState(msg) {
   const prevPhase = state && state.phase;
+  if (state && Array.isArray(state.table)) {
+    prevTableIds = new Set();
+    for (const sl of state.table) {
+      if (sl.attack) prevTableIds.add(sl.attack.id);
+      if (sl.defense) prevTableIds.add(sl.defense.id);
+    }
+  }
   state = msg;
   if (state.phase === "first" && prevPhase !== "first") {
     firstEndsAt = performance.now() + (state.first_left || 0) * 1000;
@@ -973,6 +984,19 @@ function renderScene() {
   const total = GEO.cw + step * Math.max(0, list.length - 1);
   const x0 = (avail - total) / 2;
   const handY = GEO.ringH + GEO.gap + GEO.statusH + GEO.gap + GEO.labelH;
+  /* добор: в этом состоянии кому-то пришли карты из колоды */
+  const freshDraw = state.draw_seq !== drawnSeq && Array.isArray(state.draws) && state.draws.length > 0;
+  /* откуда появляется новая карта в руке: из колоды, если добрана,
+     или из центра стола, если её только что забрали оттуда */
+  const handFrom = (card) => {
+    if (REDUCED_MOTION) return null;
+    if (prevTableIds.has(card.id)) {
+      return { x: GEO.w / 2 - GEO.cw / 2, y: GEO.ringH / 2 - GEO.ch / 2,
+               w: GEO.cw, h: GEO.ch };
+    }
+    if (freshDraw) return { x: deckX0, y: handY, w: pileW0, h: pileH0 };
+    return null;
+  };
   const allowedRanks = allowedSelectRanks();
   const playable = (card) => {
     if (!myTurn) return false;
@@ -995,7 +1019,7 @@ function renderScene() {
     const cx = 6 + x0 + i * step;
     const cy = handY - (sel.has(card.id) ? 12 : 0);
     add({ id: "card-" + card.id, kind: "img", layer: "cards", src: cardFile(card),
-          x: cx, y: cy,
+          x: cx, y: cy, from: handFrom(card),
           w: GEO.cw, h: GEO.ch, z: 400 + i, angle: 0, animate: REDUCED_MOTION ? 0 : 260,
           className: classes.join(" "),
           onClick: () => onHandClick(card, ok) });
@@ -1063,6 +1087,25 @@ function renderScene() {
   }
 
   eng.apply(objs, { keep });
+
+  /* добор у соперников: карт в их руке на сцене нет, поэтому показываем
+     рубашки, летящие от колоды к месту игрока и тающие там */
+  if (freshDraw && !REDUCED_MOTION) {
+    for (const d of state.draws) {
+      if (d.player === state.you) continue;   /* свои карты уже летят в руку */
+      const st = GEO.seats[d.player];
+      if (!st) continue;
+      const gw = Math.round(GEO.cw * 0.6), gh = Math.round(GEO.ch * 0.6);
+      for (let k = 0; k < Math.min(6, d.count); k++) {
+        const id = `draw-${state.draw_seq}-${d.player}-${k}`;
+        eng.set(id, { kind: "img", src: "/static/cards/back.svg", layer: "cards",
+                      x: deckX0, y: handY, w: gw, h: gh, z: 700 });
+        eng.retire(id, { x: st.x - gw / 2, y: st.y - gh / 2, w: gw, h: gh, fade: true },
+          380 + k * 60);
+      }
+    }
+  }
+  drawnSeq = state.draw_seq;
   renderPairlineLast();
 }
 

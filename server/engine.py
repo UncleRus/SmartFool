@@ -201,6 +201,10 @@ class DurakGame:
         self.table: list[dict] = []
         self.in_kon = [True] * self.n
         self.log = []
+        # добор из колоды: клиенту нужно знать, кому и сколько карт пришло,
+        # чтобы дорисовать полёт рубашек от колоды к местам игроков
+        self.draws = []
+        self.draw_seq = 0
         # защита от тупиковых конов: если стартовая позиция хода повторяется
         # (или ходов слишком много), кон объявляется ничьей, иначе партия
         # может зависнуть навсегда в эндшпиле из взаимно неотбиваемых карт.
@@ -552,9 +556,17 @@ class DurakGame:
 
     def _draw(self) -> None:
         order = [q for q in self._cw(self.attacker) if q != self.defender] + [self.defender]
+        taken = []
         for p in order:
+            got = 0
             while len(self.hands[p]) < 6 and self.deck:
                 self.hands[p].append(self.deck.pop(0))
+                got += 1
+            if got:
+                taken.append({"player": p, "count": got})
+        if taken:
+            self.draws = taken
+            self.draw_seq += 1
         if not self.deck:
             for p in range(self.n):
                 if self.in_kon[p] and not self.hands[p]:
@@ -703,6 +715,9 @@ class DurakGame:
             "hand": self.hands[p] if not self.finished else [],
             "table": table,
             "deck_count": len(self.deck),
+            # сколько карт и кто добрал в этом состоянии (для анимации добора)
+            "draws": self.draws,
+            "draw_seq": self.draw_seq,
             "trump": self.trump,
             "trump_card": self.trump_card,
             "trump_owner": self.trump_owner,

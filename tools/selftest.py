@@ -524,6 +524,35 @@ def check_seat_limit() -> None:
         raise AssertionError(f"движок принял {n} игроков")
 
 
+def check_draw_report() -> None:
+    """Сервер сообщает, кому и сколько карт пришло из колоды — по этому клиент рисует добор."""
+    g = DurakGame(
+        [{"id": "a", "name": "Человек", "is_bot": False},
+         {"id": "b", "name": "Бот 1", "is_bot": True}],
+        num_rounds=2, seed=11,
+    )
+    g.start_first_turn()
+    v = g.view(0)
+    assert v["draws"] == [] and v["draw_seq"] == 0, v["draws"]
+    # заход одной картой: после хода все добирают до шести
+    card = g.hands[0][0]
+    g.apply(0, {"type": "attack", "cards": [card["id"]]})
+    if g.phase == "throw":
+        g.apply(0, {"type": "pass"})
+    if g.phase == "defend":
+        g.apply(1, {"type": "take"})
+    v = g.view(0)
+    assert v["draw_seq"] == 1, v["draw_seq"]
+    got = {d["player"]: d["count"] for d in v["draws"]}
+    # заходивший сыграл одну карту — он и добрал одну; защищавшийся не терял карт
+    assert got.get(0) == 1, got
+    # забравший карты бот добрал до шести сам, заходивший сыграл одну и добрал одну
+    assert v["players"][0]["hand_count"] == 6, v["players"]
+    # повторное состояние без добора не двигает счётчик
+    seq = v["draw_seq"]
+    assert g.view(1)["draw_seq"] == seq
+
+
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
@@ -540,6 +569,8 @@ def main() -> int:
     print("предел в восемь игроков: ok")
     check_took_mark()
     print("метка «взял карты»: ok")
+    check_draw_report()
+    print("добор из колоды: сервер сообщает кому и сколько: ok")
     configs = [
         (2, 36, 1, 5, 2),
         (2, 52, 1, 5, 1),
