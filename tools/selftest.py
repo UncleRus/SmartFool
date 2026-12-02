@@ -605,6 +605,35 @@ def check_throw_modes() -> None:
     except GameError:
         pass
 
+    # «по кругу»: после пасов очередь снова доходит до заходящего и он подкидывает
+    g = DurakGame(
+        [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}, {"id": "c", "name": "C"}],
+        num_rounds=2, seed=5, throw_mode="circle",
+    )
+    g.start_first_turn()
+    atk, dfn = g.attacker, g.defender
+    third = [q for q in g._cw(atk) if q not in (atk, dfn)][0]
+    def put(p, cards):
+        g.hands[p] = [{"suit": s, "rank": r, "id": i} for (s, r, i) in cards]
+    put(atk, [("s", "6", "A6"), ("h", "6", "A6h"), ("d", "7", "A7d")])
+    put(dfn, [("s", "7", "B7s"), ("h", "8", "B8h"), ("c", "8", "B8c"), ("d", "8", "B8d")])
+    put(third, [("c", "7", "C7c"), ("h", "4", "C4"), ("d", "5", "C5")])
+    g.in_kon = [True, True, True]
+    g.limit = len(g.hands[dfn])
+    g.apply(atk, {"type": "attack", "cards": ["A6"]})
+    g.apply(dfn, {"type": "defend", "attack": "A6", "card": "B7s"})
+    g.apply(atk, {"type": "pass"})
+    assert g.current == third, "после паса заходящего очередь у следующего"
+    g.apply(third, {"type": "throw", "cards": ["C7c"]})
+    g.apply(dfn, {"type": "defend", "attack": "C7c", "card": "B8c"})
+    g.apply(third, {"type": "pass"})
+    assert g.phase == PHASE_THROW and g.current == atk, "по кругу право вернулось заходящему"
+    g.apply(atk, {"type": "throw", "cards": ["A7d"]})
+    g.apply(dfn, {"type": "defend", "attack": "A7d", "card": "B8d"})
+    g.apply(atk, {"type": "pass"})
+    g.apply(third, {"type": "pass"})
+    assert g.phase != PHASE_THROW, "после круга пасов ход заканчивается"
+
 
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
