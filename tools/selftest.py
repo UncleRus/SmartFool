@@ -615,8 +615,11 @@ def check_throw_modes() -> None:
     third = [q for q in g._cw(atk) if q not in (atk, dfn)][0]
     def put(p, cards):
         g.hands[p] = [{"suit": s, "rank": r, "id": i} for (s, r, i) in cards]
-    put(atk, [("s", "6", "A6"), ("h", "6", "A6h"), ("d", "7", "A7d")])
-    put(dfn, [("s", "7", "B7s"), ("h", "8", "B8h"), ("c", "8", "B8c"), ("d", "8", "B8d")])
+    # у заходящего должен остаться запас карт: вышедший из кона подкидывать
+    # уже не может, и ход закончился бы раньше описанного круга
+    put(atk, [("s", "6", "A6"), ("h", "6", "A6h"), ("d", "7", "A7d"), ("h", "7", "A7h")])
+    put(dfn, [("s", "7", "B7s"), ("h", "8", "B8h"), ("c", "8", "B8c"), ("d", "8", "B8d"),
+              ("d", "9", "B9d")])
     put(third, [("c", "7", "C7c"), ("h", "4", "C4"), ("d", "5", "C5")])
     g.in_kon = [True, True, True]
     g.limit = len(g.hands[dfn])
@@ -631,8 +634,11 @@ def check_throw_modes() -> None:
     g.apply(atk, {"type": "throw", "cards": ["A7d"]})
     g.apply(dfn, {"type": "defend", "attack": "A7d", "card": "B8d"})
     g.apply(atk, {"type": "pass"})
+    # заходящий сказал «пас» — очередь переходит к третьему, а не конец хода
+    assert g.phase == PHASE_THROW and g.current == third, "после паса заходящего очередь у третьего"
     g.apply(third, {"type": "pass"})
     assert g.phase != PHASE_THROW, "после круга пасов ход заканчивается"
+    assert len(g.bity[dfn]) == 6, "все шесть карт стола ушли в отбой"
 
 
 def main() -> int:
