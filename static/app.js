@@ -312,6 +312,7 @@ function renderRoom() {
   $("s-deck").value = s.deck_size; $("s-decks").value = s.num_decks;
   $("s-rounds").value = s.num_rounds; $("s-mult").value = s.multiplier;
   $("s-price").value = s.price;
+  $("s-throw-mode").value = s.throw_mode === "priority" ? "priority" : "circle";
 
   const host = room.players.find((p) => p.is_host);
   const iAmHost = host && host.sid === mySid;
@@ -1613,12 +1614,13 @@ function init() {
     setTimeout(connect, 300);
   });
 
-  ["s-deck", "s-decks", "s-rounds", "s-mult", "s-price"].forEach((id) =>
+  ["s-deck", "s-decks", "s-rounds", "s-mult", "s-price", "s-throw-mode"].forEach((id) =>
     on(id, "change", () => send({
       type: "set_settings",
       settings: {
         deck_size: +$("s-deck").value, num_decks: +$("s-decks").value,
         num_rounds: +$("s-rounds").value, multiplier: +$("s-mult").value, price: +$("s-price").value,
+        throw_mode: $("s-throw-mode").value,
       },
     }))
   );

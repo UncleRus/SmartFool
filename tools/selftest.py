@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from server.cards import beats, rank_strength
-from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS
+from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS, PHASE_THROW
 from server.ai import bot_choose
 
 
@@ -395,7 +395,7 @@ def check_took_mark() -> None:
     assert g.view(0)["took"] != took, "метка «взял карты» не снимается"
 
 
-def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
+def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed, throw_mode="circle"):
     players = [{"id": f"p{i}", "name": f"Игрок{i+1}", "is_bot": True} for i in range(n)]
     game = DurakGame(
         players,
@@ -405,6 +405,7 @@ def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed):
         multiplier=multiplier,
         price=1.0,
         seed=seed,
+        throw_mode=throw_mode,
     )
     steps = 0
     while not game.finished:
@@ -553,6 +554,58 @@ def check_draw_report() -> None:
     assert g.view(1)["draw_seq"] == seq
 
 
+def check_throw_modes() -> None:
+    """Режим подкидывания: по кругу или с приоритетом заходящего."""
+    def setup(mode: str):
+        g = DurakGame(
+            [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(4)],
+            num_rounds=2, seed=7, throw_mode=mode,
+        )
+        g.start_first_turn()
+        atk, dfn = g.attacker, g.defender
+        rest = [q for q in g._cw(atk) if q != dfn]
+        nxt = rest[1]
+        def hand(p, cards):
+            g.hands[p] = [{"suit": s, "rank": r, "id": i} for (s, r, i) in cards]
+        hand(atk, [("s", "6", "A6"), ("s", "9", "A9"), ("h", "2", "A2")])
+        hand(dfn, [("s", "7", "D7"), ("s", "8", "D8"), ("h", "3", "D3")])
+        hand(nxt, [("s", "7", "N7"), ("c", "4", "N4"), ("d", "5", "N5")])
+        for q in range(4):
+            if q not in (atk, dfn, nxt):
+                hand(q, [("h", "4", f"X{q}a"), ("h", "5", f"X{q}b")])
+        g.limit = len(g.hands[dfn])
+        return g, atk, dfn, nxt
+
+    def first_two(g, atk, dfn, nxt):
+        g.apply(atk, {"type": "attack", "cards": ["A6"]})
+        g.apply(dfn, {"type": "defend", "attack": "A6", "card": "D7"})
+        assert g.phase == PHASE_THROW and g.current == atk
+        g.apply(atk, {"type": "pass"})
+        assert g.current == nxt, "после паса заходящего право у следующего"
+        g.apply(nxt, {"type": "throw", "cards": ["N7"]})
+        g.apply(dfn, {"type": "defend", "attack": "N7", "card": "D8"})
+
+    # по кругу: право остаётся у того, кто подкинул
+    g, atk, dfn, nxt = setup("circle")
+    first_two(g, atk, dfn, nxt)
+    assert g.phase == PHASE_THROW and g.current == nxt, "по кругу право у подкинувшего"
+
+    # с приоритетом: после покрытой карты право снова у заходящего
+    g, atk, dfn, nxt = setup("priority")
+    first_two(g, atk, dfn, nxt)
+    assert g.phase == PHASE_THROW and g.current == atk, "приоритет: право снова у заходящего"
+    assert g.view(0)["throw_mode"] == "priority"
+    # сказал пас — на этом шаге больше не подкидывает
+    g.apply(atk, {"type": "pass"})
+    assert g.current == nxt
+
+    try:
+        DurakGame([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], throw_mode="weird")
+        raise AssertionError("неизвестный режим подкидывания принят")
+    except GameError:
+        pass
+
+
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
@@ -569,6 +622,8 @@ def main() -> int:
     print("предел в восемь игроков: ok")
     check_took_mark()
     print("метка «взял карты»: ok")
+    check_throw_modes()
+    print("режимы подкидывания: ok")
     check_draw_report()
     print("добор из колоды: сервер сообщает кому и сколько: ok")
     configs = [
@@ -591,6 +646,12 @@ def main() -> int:
             _, steps = play_game(n, ds, nd, nr, mult, seed=s * 7 + n)
             total += 1
             total_steps += steps
+    # тот же прогон во втором режиме подкидывания: боты не должны зациклиться
+    prio = 0
+    for seed in range(120):
+        play_game(3, 36, 1, 4, 2, seed=seed + 5000, throw_mode="priority")
+        prio += 1
+    print(f"режим «с приоритетом заходящего»: {prio} партий бот-в-бота без зависаний")
     print(f"OK: {total} партий сыграно, в среднем {total_steps/total:.0f} действий на партию")
     return 0
 

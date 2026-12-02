@@ -45,7 +45,9 @@ LIMIT_ACTION = (60, 10.0)
 # Множитель для тестов и локальных прогонов без задержек (DURAK_RATE_SCALE=100).
 RATE_SCALE = max(1.0, float(os.environ.get("DURAK_RATE_SCALE", "1")))
 
-_SETTING_KEYS = ("deck_size", "num_decks", "num_rounds", "multiplier", "price", "bot_delay")
+_SETTING_KEYS = ("deck_size", "num_decks", "num_rounds", "multiplier", "price", "bot_delay",
+                 "throw_mode")
+THROW_MODES = ("circle", "priority")
 
 
 # ------------------------------------------------------------------ текст ---
@@ -105,6 +107,9 @@ def clean_settings(raw, current: dict) -> dict:
             value = _as_int(value, key, MIN_MULTIPLIER, MAX_MULTIPLIER)
         elif key == "price":
             value = _as_float(value, key, MIN_PRICE, MAX_PRICE)
+        elif key == "throw_mode":
+            if value not in THROW_MODES:
+                raise GameError("Режим подкидывания бывает «по кругу» или «с приоритетом заходящего»")
         elif key == "bot_delay":
             # задержку бота не отвергаем, а зажимаем: слишком маленькая
             # превращает драйвер ботов в busy-loop, слишком большая — тормозит игру

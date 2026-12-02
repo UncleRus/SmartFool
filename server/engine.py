@@ -58,6 +58,7 @@ class DurakGame:
         price: float = 1.0,
         seed: int | None = None,
         break_seconds: float = BREAK_SECONDS,
+        throw_mode: str = "circle",
     ) -> None:
         self.n = len(players)
         if self.n < 2:
@@ -94,6 +95,9 @@ class DurakGame:
             raise GameError("Недопустимая пауза между конами")
         if not math.isfinite(self.break_seconds) or not 0 < self.break_seconds <= 600:
             raise GameError("Пауза между конами должна быть от 1 до 600 секунд")
+        if throw_mode not in ("circle", "priority"):
+            raise GameError("Режим подкидывания бывает «по кругу» или «с приоритетом заходящего»")
+        self.throw_mode = throw_mode
         self.rng = random.Random(seed)
 
         self.scores = [0] * self.n
@@ -248,6 +252,7 @@ class DurakGame:
         self.throw_order = []
         self.throw_pos = 0
         self.pass_count = 0
+        self.passed: set[int] = set()   # кто уже сказал «пас» в этом круге подкидывания
         self.last_thrower = None
         # кто последним забрал карты со стола: подсветка места «взял и пропустил»
         self.last_took = None
@@ -298,6 +303,7 @@ class DurakGame:
         self.throw_order = []
         self.throw_pos = 0
         self.pass_count = 0
+        self.passed = set()
         self.last_thrower = None
         self._log(f"\u2014 Новый ход. Заходит {self.name(attacker)}, защищается {self.name(self.defender)}.")
         # детект зависания: повтор стартовой позиции хода => тупик
@@ -457,6 +463,19 @@ class DurakGame:
         self.phase = PHASE_DEFEND
 
     def _do_pass(self, p: int) -> None:
+        if self.throw_mode == "priority":
+            self.passed.add(p)
+            nxt = self._priority_thrower()
+            if nxt is None:
+                self._log(f"{self.name(p)} — пас. Все сказали «пас».")
+                self._end_turn("bito")
+                return
+            self._log(f"{self.name(p)} — пас.")
+            self.throw_order = self._throw_candidates()
+            self.throw_pos = self.throw_order.index(nxt)
+            self.pass_count = len(self.passed)
+            self.phase = PHASE_THROW
+            return
         self.pass_count += 1
         order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
         if not order or self.pass_count >= len(order):
@@ -469,12 +488,38 @@ class DurakGame:
         self.throw_pos = order.index(cand[0]) if cand else 0
         self.phase = PHASE_THROW
 
+    def _throw_candidates(self) -> list[int]:
+        """Кто вообще может подкидывать в этом ходу: все, кроме защищающегося,
+        у кого есть карты, по часовой стрелке от заходящего."""
+        return [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
+
+    def _priority_thrower(self) -> int | None:
+        """Режим «с приоритетом заходящего»: право подкидывать получает первый
+        по часовой стрелке от заходящего, кто ещё не сказал «пас»."""
+        for q in self._throw_candidates():
+            if q not in self.passed:
+                return q
+        return None
+
     def _defense_complete(self) -> None:
         # Право подкидывать переходит к другому игроку только по «пасу»
         # (правила, V): сказал «пас» — ход перешёл дальше по кругу. Пока игрок
         # не сказал «пас», после каждой отбитой карты он сам решает, добавить
         # ещё одну или закончить. Поэтому после отбоя право остаётся у того,
         # кто подкинул.
+        if self.throw_mode == "priority":
+            # после каждой покрытой карты право подкидывать заново получает
+            # заходящий (а если он пасовал на этом шаге — следующий за ним)
+            self.passed = set()
+            nxt = self._priority_thrower()
+            if nxt is None:
+                self._end_turn("bito")
+                return
+            self.throw_order = self._throw_candidates()
+            self.throw_pos = self.throw_order.index(nxt)
+            self.pass_count = 0
+            self.phase = PHASE_THROW
+            return
         if not self.throws_started:
             self.throws_started = True
             self._next_thrower(after=None)
@@ -731,6 +776,7 @@ class DurakGame:
             # серый абрис: взял карты и пропустил ход; синий: подкидывает сейчас
             "took": self.last_took,
             "thrower": self.current if self.phase == PHASE_THROW else None,
+            "throw_mode": self.throw_mode,
             "first_move": (
                 {"player": self.attacker, "card": self.first_card}
                 if self.phase == PHASE_FIRST and self.first_card
