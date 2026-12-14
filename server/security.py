@@ -46,8 +46,10 @@ LIMIT_ACTION = (60, 10.0)
 RATE_SCALE = max(1.0, float(os.environ.get("DURAK_RATE_SCALE", "1")))
 
 _SETTING_KEYS = ("deck_size", "num_decks", "num_rounds", "multiplier", "price", "bot_delay",
-                 "throw_mode")
+                 "throw_mode", "bot_level")
 THROW_MODES = ("circle", "priority")
+BOT_LEVELS = ("easy", "normal", "hard")
+DEFAULT_BOT_LEVEL = "normal"
 
 
 # ------------------------------------------------------------------ текст ---
@@ -110,6 +112,10 @@ def clean_settings(raw, current: dict) -> dict:
         elif key == "throw_mode":
             if value not in THROW_MODES:
                 raise GameError("Режим подкидывания бывает «по кругу» или «с приоритетом заходящего»")
+        elif key == "bot_level":
+            value = str(value if value is not None else "").strip().lower()
+            if value not in BOT_LEVELS:
+                raise GameError("Сложность бота бывает «простак», «обычный» или «хитрец»")
         elif key == "bot_delay":
             # задержку бота не отвергаем, а зажимаем: слишком маленькая
             # превращает драйвер ботов в busy-loop, слишком большая — тормозит игру

@@ -107,6 +107,27 @@ with connect("http://127.0.0.1:8000") as host:
           room.settings["deck_size"] in (36, 52) and room.settings["price"] == 1.0,
           f'{room.settings["deck_size"]}/{room.settings["price"]}')
 
+    # сложность ботов: настройка стола и уровень конкретного бота
+    from server.ai import BOT_LEVELS
+    host.send_json({"type": "add_bot"})
+    until(host, "room")
+    bot_sid = next(s["sid"] for s in room.room_json()["room"]["players"] if s["is_bot"])
+    host.send_json({"type": "set_bot_level", "sid": bot_sid, "level": "hard"})
+    until(host, "room")
+    host.send_json({"type": "set_settings", "settings": {"bot_level": "easy"}})
+    until(host, "room")
+    players = room.room_json()["room"]["players"]
+    bot_levels = [p["bot_level"] for p in players if p["is_bot"]]
+    check("уровень бота задаётся отдельно и не сбрасывается настройкой стола",
+          bot_levels == ["hard"] and room.settings["bot_level"] == "easy", (bot_levels, room.settings["bot_level"]))
+    host.send_json({"type": "set_bot_level", "sid": bot_sid, "level": "идиот"})
+    check("неизвестная сложность бота отвергнута", "сложность" in error_of(host).lower())
+    host.send_json({"type": "set_bot_level", "sid": host_sid, "level": "easy"})
+    check("сложность нельзя задать месту человека", "человек" in error_of(host).lower())
+    host.send_json({"type": "remove_seat", "sid": bot_sid})
+    until(host, "room")
+    check("список сложностей не пуст", len(BOT_LEVELS) == 3, BOT_LEVELS)
+
     # FIND-014: seed от клиента не принимается
     params = inspect.signature(rooms_mod.Room.start_game).parameters
     check("FIND-014: start_game не принимает seed", "seed" not in params, list(params))

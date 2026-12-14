@@ -1,102 +1,444 @@
-"""Компьютерный игрок «Умного дурака».
+"""Компьютерные игроки «Умного дурака»: три уровня сложности.
 
-Стратегия жадная, но осмысленная:
-* в заход и в подкидывание бот стремится сбрасывать некозырьные карты без
-  очков — они не приносят защищающемуся очков, если тот отобьётся, и мешают
-  ему, если он не сможет бить;
-* в подкидывание бот добавляет только «пустые» карты (2..9), потому что на
-  успешном отбое все карты со стола уходят в биту защищающегося;
-* в защите бот бьёт самой дешёвой подходящей картой (сначала некозырем,
-  затем меньшим по старшинству), а если побить нечем — забирает.
+Уровни задаются настройкой стола и могут различаться для разных мест за
+одним столом:
+
+* ``easy`` («Простак») — играет просто: выбирает карты по достоинству, не
+  считает очки и не бережёт козыри; годится для «компании дебилов»;
+* ``normal`` («Обычный») — учитывает очки, козыри и ценность карт, целиком
+  оценивает защиту (хватит ли карт покрыть все открытые карты) и выбирает
+  лучшее покрытие по стоимости;
+* ``hard`` («Хитрец») — перебирает допустимые ходы и разыгрывает кон в
+  нескольких правдоподобных раздачах скрытых карт; оценивает ход по
+  ожидаемому изменению своего баланса (свой выигрыш минус средний за стол),
+  поэтому в эндшпиле осмысленно «напихивает» очки тому, кто идёт в Дураки,
+  если это ему выгодно, и не делает этого себе в убыток.
+
+Общее для всех уровней: бот сначала проверяет, можно ли покрыть *все*
+открытые карты атаки разными картами, и только если можно — начинает
+крыть; иначе сразу забирает, не засвечивая карты.
 """
 from __future__ import annotations
 
-from .cards import card_points, rank_strength
+import copy
+import os
+import random
+import time
+
+from .cards import (
+    beats as card_beats,
+    build_deck,
+    card_points,
+    rank_strength,
+)
 from .engine import (
     DurakGame,
+    GameError,
     PHASE_ATTACK,
+    PHASE_BREAK,
     PHASE_DEFEND,
+    PHASE_FIRST,
+    PHASE_LINGER,
     PHASE_THROW,
 )
 
+from .security import BOT_LEVELS, DEFAULT_BOT_LEVEL
 
+LEVEL_LABELS = {
+    "easy": "Простак",
+    "normal": "Обычный",
+    "hard": "Хитрец",
+}
+
+# Бюджет раздумий «Хитреца» на один ход, секунд (можно задать окружением).
+HARD_BUDGET = float(os.environ.get("DURAK_BOT_BUDGET", "0.30"))
+HARD_WORLDS = int(os.environ.get("DURAK_BOT_WORLDS", "10"))
+
+
+def clean_bot_level(value, default: str = DEFAULT_BOT_LEVEL) -> str:
+    value = str(value if value is not None else "").strip().lower()
+    return value if value in BOT_LEVELS else default
+
+
+# --------------------------------------------------------------------------- #
+# публичная точка входа
+# --------------------------------------------------------------------------- #
+def bot_choose(game: DurakGame, p: int, level: str = DEFAULT_BOT_LEVEL):
+    """Вернуть следующее действие бота или None."""
+    if game.finished or game.current != p:
+        return None
+    level = clean_bot_level(level)
+    try:
+        if level == "easy":
+            return _easy_choose(game, p)
+        if level == "hard":
+            return _hard_choose(game, p)
+        return _normal_choose(game, p)
+    except Exception:  # noqa: BLE001 - бот не должен ронять партию
+        return _fallback_action(game, p)
+
+
+def _fallback_action(game: DurakGame, p: int):
+    """Действие «хоть что-нибудь допустимое» на случай сбоя эвристики."""
+    if game.phase == PHASE_ATTACK:
+        hand = game.hands[p]
+        if not hand:
+            return None
+        return {"type": "attack", "cards": [hand[0]["id"]]}
+    if game.phase == PHASE_DEFEND:
+        return {"type": "take"}
+    if game.phase == PHASE_THROW:
+        return {"type": "pass"}
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# общие помощники
+# --------------------------------------------------------------------------- #
 def _is_trump(game: DurakGame, card: dict) -> int:
     return 1 if card["suit"] == game.trump else 0
 
 
-def bot_choose(game: DurakGame, p: int):
-    """Вернуть следующее действие бота или None."""
-    if game.finished or game.current != p:
-        return None
+def _uncovered(game: DurakGame) -> list[dict]:
+    return [slot["attack"] for slot in game.table if slot["defense"] is None]
+
+
+def _cover_plan(game: DurakGame, hand: list[dict], uncovered: list[dict], cost):
+    """Подобрать на каждую открытую карту атаки свою бьющую карту из руки.
+
+    ``cost(attack, card)`` — стоимость использования карты. Возвращает
+    список пар ``(attack_id, card_id)`` минимальной суммарной стоимости или
+    ``None``, если покрыть все открытые карты разными картами нельзя.
+    """
+    if not uncovered:
+        return []
+    options: list[tuple[dict, list[tuple[float, dict]]]] = []
+    for a in uncovered:
+        beaters = [(cost(a, c), c) for c in hand if card_beats(a, c, game.trump)]
+        if not beaters:
+            return None
+        beaters.sort(key=lambda item: item[0])
+        options.append((a, beaters))
+    # карты с наименьшим выбором назначаем первыми; выгодные — вперёд
+    options.sort(key=lambda item: (len(item[1]), item[1][0][0]))
+    used: set[str] = set()
+    plan: list[tuple[str, str]] = []
+    best: list[tuple[float, list[tuple[str, str]]]] | None = None
+
+    def dfs(i: int, total: float) -> None:
+        nonlocal best
+        if best is not None and total >= best[0]:
+            return
+        if i == len(options):
+            if best is None or total < best[0]:
+                best = (total, list(plan))
+            return
+        attack, beaters = options[i]
+        for c_cost, card in beaters:
+            if card["id"] in used:
+                continue
+            used.add(card["id"])
+            plan.append((attack["id"], card["id"]))
+            dfs(i + 1, total + c_cost)
+            plan.pop()
+            used.discard(card["id"])
+
+    dfs(0, 0.0)
+    return best[1] if best is not None else None
+
+
+# --------------------------------------------------------------------------- #
+# «Простак» (easy): просто и без расчёта очков
+# --------------------------------------------------------------------------- #
+def _easy_choose(game: DurakGame, p: int):
     if game.phase == PHASE_ATTACK:
-        return _choose_attack(game, p)
+        hand = game.hands[p]
+        if not hand:
+            return None
+        # самая младшая карта (козырь тоже не жалеет), все её копии
+        rank = min({c["rank"] for c in hand}, key=rank_strength)
+        cards = [c for c in hand if c["rank"] == rank][: max(1, game.limit)]
+        return {"type": "attack", "cards": [c["id"] for c in cards]}
     if game.phase == PHASE_DEFEND:
-        return _choose_defend(game, p)
+        hand = game.hands[p]
+        uncovered = _uncovered(game)
+        # простак крыть не умеет: берёт самую младшую подходящую карту,
+        # но козырь всё же бережёт больше, чем любую некозырную
+        plan = _cover_plan(game, hand, uncovered,
+                           lambda a, c: rank_strength(c["rank"]) + _is_trump(game, c) * 20.0)
+        if plan is None:
+            return {"type": "take"}
+        attack_id, card_id = plan[0]
+        return {"type": "defend", "attack": attack_id, "card": card_id}
     if game.phase == PHASE_THROW:
-        return _choose_throw(game, p)
+        max_add = game.limit - len(game.table)
+        if max_add <= 0:
+            return {"type": "pass"}
+        allowed = game.table_ranks()
+        cards = [c for c in game.hands[p] if c["rank"] in allowed][:max_add]
+        if not cards:
+            return {"type": "pass"}
+        return {"type": "throw", "cards": [c["id"] for c in cards]}
     return None
 
 
-def _choose_attack(game: DurakGame, p: int):
+# --------------------------------------------------------------------------- #
+# «Обычный» (normal): очки, козыри, полное покрытие защиты
+# --------------------------------------------------------------------------- #
+def _defend_cost(game: DurakGame, attack: dict, card: dict) -> float:
+    """Насколько невыгодно крыть ``attack`` картой ``card`` (меньше — лучше).
+
+    Козыри бережём. Некозырь с очками (туз, десятка) крыть выгодно: все карты
+    стола уходят в биту отбившегося, и очки карты сразу становятся его
+    очками, поэтому такие карты предпочтительнее «пустых» при прочих равных.
+    """
+    if card["suit"] == game.trump:
+        return 100.0 + rank_strength(card["rank"]) * 2.0 - card_points(card) * 0.4
+    return rank_strength(card["rank"]) * 0.6 - card_points(card) * 3.0
+
+
+def _attack_key(game: DurakGame, cards: list[dict]):
+    """Предпочтение захода: сначала «пустые» карты, затем некозыри.
+
+    Десятка с мелким козырем на руке — худший заход: защитник, побив её,
+    получит в биту очки, а козырь при этом останется в руке. Поэтому очки
+    важнее козыря: 6-козырная бьётся не в пример дешевле по последствиям,
+    чем некозырная десятка.
+    """
+    pts = card_points(cards[0])
+    trump_frac = sum(_is_trump(game, c) for c in cards) / len(cards)
+    return (pts, 1 if trump_frac > 0 else 0, rank_strength(cards[0]["rank"]), -len(cards))
+
+
+def _normal_attack(game: DurakGame, p: int):
     hand = game.hands[p]
     if not hand:
         return None
-    # группируем по достоинству
-    by_rank: dict[str, list[dict]] = {}
+    by: dict[str, list[dict]] = {}
     for c in hand:
-        by_rank.setdefault(c["rank"], []).append(c)
-    # ключ предпочтения: некозырь, без очков, младше по старшинству
-    def rank_key(rank: str):
-        cards = by_rank[rank]
-        trump_frac = sum(_is_trump(game, c) for c in cards) / len(cards)
-        points = max(card_points(c) for c in cards)
-        return (trump_frac, points, rank_strength(rank))
-
-    rank = min(by_rank, key=rank_key)
-    # раскладываем некозырьные копии вперёд
-    cards = sorted(by_rank[rank], key=lambda c: _is_trump(game, c))
+        by.setdefault(c["rank"], []).append(c)
+    rank = min(by, key=lambda r: _attack_key(game, by[r]))
+    cards = sorted(by[rank], key=lambda c: _is_trump(game, c))
     cards = cards[: max(1, game.limit)]
-    if not cards:
-        return None
     return {"type": "attack", "cards": [c["id"] for c in cards]}
 
 
-def _choose_defend(game: DurakGame, p: int):
-    from .cards import beats as card_beats
-
+def _normal_defend(game: DurakGame, p: int):
     hand = game.hands[p]
-    uncovered = game.uncovered()
-    # если хоть одну карту атаки побить нечем — забираем
-    for a in uncovered:
-        if not any(card_beats(a, c, game.trump) for c in hand):
-            return {"type": "take"}
-    # выбираем самое дешёвое покрытие среди всех открытых карт атаки
-    best = None  # (key, attack_id, card_id)
-    for a in uncovered:
-        for c in hand:
-            if card_beats(a, c, game.trump):
-                key = (_is_trump(game, c), card_points(c), rank_strength(c["rank"]))
-                if best is None or key < best[0]:
-                    best = (key, a["id"], c["id"])
-    if best is None:
+    uncovered = _uncovered(game)
+    plan = _cover_plan(game, hand, uncovered, lambda a, c: _defend_cost(game, a, c))
+    if plan is None:
+        # Покрыть всё нельзя — сразу забираем, не открывая ни одной карты
         return {"type": "take"}
-    return {"type": "defend", "attack": best[1], "card": best[2]}
+    attack_id, card_id = plan[0]
+    return {"type": "defend", "attack": attack_id, "card": card_id}
 
 
-def _choose_throw(game: DurakGame, p: int):
+def _normal_throw(game: DurakGame, p: int):
     max_add = game.limit - len(game.table)
     if max_add <= 0:
         return {"type": "pass"}
     allowed = game.table_ranks()
-    # только «пустые» некозырьные карты тех достоинств, что уже на столе
-    candidates = [
-        c for c in game.hands[p]
-        if c["rank"] in allowed and card_points(c) == 0 and _is_trump(game, c) == 0
-    ]
-    if not candidates:
+    cands = [c for c in game.hands[p]
+             if c["rank"] in allowed and card_points(c) == 0 and _is_trump(game, c) == 0]
+    if not cands:
         return {"type": "pass"}
-    rank = min({c["rank"] for c in candidates}, key=rank_strength)
-    # по одной карте за раз: после каждой отбитой право подкидывания
-    # возвращается заходившему, а бот успеет добавить ещё, когда дойдёт круг
-    cards = [c for c in candidates if c["rank"] == rank][:1]
+    # сбрасываем «пустые» карты одного достоинства разом, в пределах лимита
+    rank = min({c["rank"] for c in cands}, key=rank_strength)
+    cards = [c for c in cands if c["rank"] == rank][:max_add]
     return {"type": "throw", "cards": [c["id"] for c in cards]}
+
+
+def _normal_choose(game: DurakGame, p: int):
+    if game.phase == PHASE_ATTACK:
+        return _normal_attack(game, p)
+    if game.phase == PHASE_DEFEND:
+        return _normal_defend(game, p)
+    if game.phase == PHASE_THROW:
+        return _normal_throw(game, p)
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# «Хитрец» (hard): перебор ходов по правдоподобным раздачам
+# --------------------------------------------------------------------------- #
+def _hard_candidates(game: DurakGame, p: int) -> list[dict]:
+    if game.phase == PHASE_ATTACK:
+        hand = game.hands[p]
+        by: dict[str, list[dict]] = {}
+        for c in hand:
+            by.setdefault(c["rank"], []).append(c)
+        ranks = sorted(by, key=lambda r: _attack_key(game, by[r]))
+        out: list[dict] = []
+        for rank in ranks:
+            cards = sorted(by[rank], key=lambda c: _is_trump(game, c))
+            lim = min(game.limit, len(cards))
+            if lim <= 0:
+                continue
+            # по одной и все копии разом
+            out.append({"type": "attack", "cards": [cards[0]["id"]]})
+            if lim > 1:
+                out.append({"type": "attack", "cards": [c["id"] for c in cards[:lim]]})
+        return out
+    if game.phase == PHASE_DEFEND:
+        hand = game.hands[p]
+        uncovered = _uncovered(game)
+        out: list[dict] = []
+        # Сначала оцениваем, можно ли покрыть все открытые карты разными
+        # картами. Если нельзя — сразу забираем и не засвечиваем карты.
+        # Если можно — берём только те покрытия, после которых оставшиеся
+        # открытые карты всё ещё можно покрыть: решение «крыть» не должно
+        # превращаться в «крыл половину и взял».
+        plan = _cover_plan(game, hand, uncovered,
+                           lambda a, c: _defend_cost(game, a, c))
+        if plan is None:
+            return [{"type": "take"}]
+        for a in uncovered:
+            rest = [x for x in uncovered if x["id"] != a["id"]]
+            beaters = [c for c in hand if card_beats(a, c, game.trump)]
+            uniq: list[dict] = []
+            for c in sorted(beaters, key=lambda c: _defend_cost(game, a, c)):
+                key = (c["suit"], c["rank"])
+                if any((u["suit"], u["rank"]) == key for u in uniq):
+                    continue
+                left = [x for x in hand if x["id"] != c["id"]]
+                if rest and _cover_plan(game, left, rest,
+                                        lambda x, y: _defend_cost(game, x, y)) is None:
+                    continue
+                uniq.append(c)
+            for c in uniq[:3]:
+                out.append({"type": "defend", "attack": a["id"], "card": c["id"]})
+        if not out:
+            # страховка: план есть, но ни одно покрытие не прошло проверку
+            attack_id, card_id = plan[0]
+            out.append({"type": "defend", "attack": attack_id, "card": card_id})
+        return out
+    if game.phase == PHASE_THROW:
+        max_add = game.limit - len(game.table)
+        out: list[dict] = [{"type": "pass"}]
+        if max_add <= 0:
+            return out
+        allowed = game.table_ranks()
+        by: dict[str, list[dict]] = {}
+        for c in game.hands[p]:
+            if c["rank"] in allowed:
+                by.setdefault(c["rank"], []).append(c)
+        for rank in sorted(by, key=rank_strength):
+            cards = sorted(by[rank], key=lambda c: (_is_trump(game, c), card_points(c), rank_strength(c["rank"])))
+            lim = min(max_add, len(cards))
+            out.append({"type": "throw", "cards": [cards[0]["id"]]})
+            if lim > 1:
+                out.append({"type": "throw", "cards": [c["id"] for c in cards[:lim]]})
+        return out
+    return []
+
+
+def _sample_worlds(game: DurakGame, p: int, count: int) -> list[DurakGame]:
+    """Несколько правдоподобных раздач скрытых карт (детерминизация)."""
+    rng = random.Random()
+    all_cards = build_deck(game.deck_size, game.num_decks)
+    known: set[str] = {c["id"] for c in game.hands[p]}
+    for slot in game.table:
+        known.add(slot["attack"]["id"])
+        if slot.get("defense"):
+            known.add(slot["defense"]["id"])
+    for pile in game.bity:
+        for c in pile:
+            known.add(c["id"])
+    unseen = [c for c in all_cards if c["id"] not in known]
+    count_by_player = {q: len(game.hands[q]) for q in range(game.n) if q != p}
+    deck_count = len(game.deck)
+    bottom: dict | None = None
+    if deck_count > 0 and game.trump_card is not None:
+        # открытый козырь лежит внизу колоды и добирается последним
+        bottom = next((c for c in unseen if c["id"] == game.trump_card["id"]), None)
+    pool_all = [c for c in unseen if bottom is None or c["id"] != bottom["id"]]
+    need = sum(count_by_player.values()) + deck_count - (1 if bottom is not None else 0)
+    if need != len(pool_all) or need < 0:
+        return []
+    worlds: list[DurakGame] = []
+    for _ in range(count):
+        pool = list(pool_all)
+        rng.shuffle(pool)
+        deck_n = deck_count - (1 if bottom is not None else 0)
+        w = copy.deepcopy(game)
+        w.deck = pool[:deck_n] + ([bottom] if bottom is not None else [])
+        rest = pool[deck_n:]
+        pos = 0
+        for q, cnt in count_by_player.items():
+            w.hands[q] = rest[pos: pos + cnt]
+            pos += cnt
+        worlds.append(w)
+    return worlds
+
+
+def _rollout_value(world: DurakGame, p: int, action: dict) -> float | None:
+    """Разыграть кон после ``action`` и оценить изменение баланса ``p``."""
+    g = copy.deepcopy(world)
+    start = len(g.round_results)
+    try:
+        g.apply(p, action)
+    except GameError:
+        return None
+    guard = 0
+    while len(g.round_results) == start and not g.finished:
+        guard += 1
+        if guard > 4000:
+            return None
+        if g.phase == PHASE_LINGER:
+            g.finish_linger()
+            continue
+        if g.phase == PHASE_FIRST:
+            g.start_first_turn()
+            continue
+        if g.phase == PHASE_BREAK:
+            break
+        q = g.current
+        if q is None:
+            break
+        act = _normal_choose(g, q)
+        if act is None:
+            break
+        try:
+            g.apply(q, act)
+        except GameError:
+            fb = _fallback_action(g, q)
+            if fb is None:
+                break
+            try:
+                g.apply(q, fb)
+            except GameError:
+                break
+    if len(g.round_results) == start:
+        return None
+    delta = g.round_results[-1]["delta"]
+    return float(delta[p]) - sum(delta) / g.n
+
+
+def _hard_choose(game: DurakGame, p: int):
+    cands = _hard_candidates(game, p)
+    if not cands:
+        return _fallback_action(game, p)
+    if len(cands) == 1:
+        return cands[0]
+    worlds = _sample_worlds(game, p, HARD_WORLDS)
+    if not worlds:
+        return _normal_choose(game, p)
+    budget = max(0.01, HARD_BUDGET)
+    deadline = time.monotonic() + budget
+    totals = [0.0] * len(cands)
+    counts = [0] * len(cands)
+    for wi, world in enumerate(worlds):
+        for i, act in enumerate(cands):
+            val = _rollout_value(world, p, act)
+            if val is not None:
+                totals[i] += val
+                counts[i] += 1
+        if wi >= 1 and time.monotonic() >= deadline:
+            break
+    # если ни один вариант не удалось оценить — берём «обычное» решение
+    if not any(counts):
+        return _normal_choose(game, p)
+    best_i = max(range(len(cands)),
+                 key=lambda i: (totals[i] / counts[i]) if counts[i] else float("-inf"))
+    return cands[best_i]

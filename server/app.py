@@ -11,6 +11,7 @@ SVG-карты) и держит одно WebSocket-соединение ``/ws`` 
     {"type":"add_bot"}                              (хост, лобби)
     {"type":"remove_seat","sid":..}                 (хост, лобби)
     {"type":"toggle_bot","sid":..,"is_bot":bool}    (хост)
+    {"type":"set_bot_level","sid":..,"level":"easy"|"normal"|"hard"} (хост)
     {"type":"start_game"}
     {"type":"back_to_lobby"}                        (хост, после партии)
     {"type":"action","action":{..}}                 (в игре)
@@ -46,7 +47,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .engine import GameError
 from .netinfo import local_addresses
-from .rooms import RoomManager
+from .rooms import RoomManager, clean_level
 from .version import APP_VERSION
 from .security import (
     LIMIT_ACTION,
@@ -246,7 +247,10 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
         if room.state != "lobby":
             raise GameError("Добавлять ботов можно только в лобби")
         name = clean_text(msg.get("name"), MAX_NAME) or room.next_bot_name()
-        room.add_seat(name, is_bot=True)
+        level = msg.get("bot_level")
+        if level is not None:
+            level = clean_level(level)
+        room.add_seat(name, is_bot=True, bot_level=level)
         await room.send_state()
 
     elif t == "remove_seat":
@@ -265,7 +269,10 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
     elif t == "toggle_bot":
         require_host()
         target = msg.get("sid") or seat.sid
-        seat2 = await room.set_bot(target, bool(msg.get("is_bot")))
+        level = msg.get("bot_level")
+        if level is not None:
+            level = clean_level(level)
+        seat2 = await room.set_bot(target, bool(msg.get("is_bot")), level)
         if seat2.sid != seat.sid and seat2.send is not None:
             note = ("Ведущий передал ваше место боту" if seat2.is_bot
                     else "Ведущий вернул вам управление местом")
@@ -278,6 +285,14 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
             await room.sync_first()
             await room.sync_break()
             room.kick_bots()
+
+    elif t == "set_bot_level":
+        require_host()
+        sid2 = msg.get("sid")
+        if not sid2:
+            raise GameError("Не указано место")
+        await room.set_bot_level(sid2, msg.get("level"))
+        await room.send_state()
 
     elif t == "start_game":
         require_host()

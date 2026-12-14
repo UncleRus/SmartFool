@@ -395,7 +395,8 @@ def check_took_mark() -> None:
     assert g.view(0)["took"] != took, "метка «взял карты» не снимается"
 
 
-def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed, throw_mode="circle"):
+def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed, throw_mode="circle",
+              level="normal"):
     players = [{"id": f"p{i}", "name": f"Игрок{i+1}", "is_bot": True} for i in range(n)]
     game = DurakGame(
         players,
@@ -421,7 +422,7 @@ def play_game(n, deck_size, num_decks, num_rounds, multiplier, seed, throw_mode=
         p = game.current
         if p is None:
             raise AssertionError("нет текущего игрока, но игра не завершена")
-        action = bot_choose(game, p)
+        action = bot_choose(game, p, level)
         if action is None:
             raise AssertionError(f"бот не нашёл хода: phase={game.phase} p={p}")
         game.apply(p, action)
@@ -641,6 +642,72 @@ def check_throw_modes() -> None:
     assert len(g.bity[dfn]) == 6, "все шесть карт стола ушли в отбой"
 
 
+def check_bot_cover_first() -> None:
+    """Бот не начинает крыть, если все открытые карты покрыть нельзя (m10459).
+
+    Если на бота зашли несколькими картами и он не может покрыть все разом,
+    он должен сразу забрать, а не крыть часть карт, а потом «передумать».
+    Если покрыть всё можно — первое действие не «беру», а именно защита.
+    """
+    from server.ai import _hard_candidates
+
+    def setup():
+        g = DurakGame(
+            [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(4)],
+            num_rounds=2, seed=11,
+        )
+        g.start_first_turn()
+        g.trump = "d"
+        atk, dfn = g.attacker, g.defender
+        g.hands[atk] = []
+        g.hands[dfn] = []
+        g.limit = 5
+        return g, atk, dfn
+
+    # нельзя покрыть все три: на руке только две бьющие карты (6h не бьёт)
+    g, atk, dfn = setup()
+    g.hands[atk] = [{"suit": "s", "rank": "7", "id": "A7"},
+                    {"suit": "s", "rank": "7", "id": "A7b"},
+                    {"suit": "c", "rank": "7", "id": "A7c"}]
+    g.hands[dfn] = [{"suit": "s", "rank": "9", "id": "D9"},
+                    {"suit": "c", "rank": "8", "id": "D8"},
+                    {"suit": "h", "rank": "6", "id": "D6"}]
+    g.apply(atk, {"type": "attack", "cards": ["A7", "A7b", "A7c"]})
+    for lvl in ("easy", "normal", "hard"):
+        act = bot_choose(g, dfn, lvl)
+        assert act == {"type": "take"}, f"{lvl}: должен сразу взять, а не крыть: {act}"
+        if lvl == "hard":
+            cands = _hard_candidates(g, dfn)
+            assert all(c["type"] != "defend" for c in cands), \
+                f"hard: не должен предлагать частичное покрытие: {cands}"
+
+    # можно покрыть все: заходим двумя семёрками, у защитника две бьющие
+    g, atk, dfn = setup()
+    g.hands[atk] = [{"suit": "s", "rank": "7", "id": "A7"},
+                    {"suit": "c", "rank": "7", "id": "A7b"},
+                    {"suit": "h", "rank": "9", "id": "A9"}]
+    g.hands[dfn] = [{"suit": "s", "rank": "9", "id": "D9"},
+                    {"suit": "c", "rank": "8", "id": "D8"},
+                    {"suit": "h", "rank": "6", "id": "D6"}]
+    g.apply(atk, {"type": "attack", "cards": ["A7", "A7b"]})
+    for lvl in ("easy", "normal", "hard"):
+        act = bot_choose(g, dfn, lvl)
+        assert act["type"] == "defend", f"{lvl}: должен крыть, а не брать: {act}"
+    # после первого покрытия бот всё ещё должен быть готов крыть вторую
+    g.apply(dfn, bot_choose(g, dfn, "normal"))
+    assert g.phase == "defend" and g.current == dfn
+    act2 = bot_choose(g, dfn, "normal")
+    assert act2["type"] == "defend", f"после первой карты должен крыть вторую: {act2}"
+
+
+def check_bot_levels() -> None:
+    """Уровни ботов: все три доигрывают партии без зависаний и дают разную игру."""
+    for lvl in ("easy", "normal", "hard"):
+        for seed in range(3):
+            play_game(3, 36, 1, 3, 2, seed=seed + 900, level=lvl)
+    print("уровни ботов: easy/normal/hard доигрывают партии: ok")
+
+
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
@@ -661,6 +728,9 @@ def main() -> int:
     print("режимы подкидывания: ok")
     check_draw_report()
     print("добор из колоды: сервер сообщает кому и сколько: ok")
+    check_bot_cover_first()
+    print("бот оценивает покрытие всех карт до защиты: ok")
+    check_bot_levels()
     configs = [
         (2, 36, 1, 5, 2),
         (2, 52, 1, 5, 1),

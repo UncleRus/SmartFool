@@ -313,6 +313,7 @@ function renderRoom() {
   $("s-rounds").value = s.num_rounds; $("s-mult").value = s.multiplier;
   $("s-price").value = s.price;
   $("s-throw-mode").value = s.throw_mode === "priority" ? "priority" : "circle";
+  $("s-bot-level").value = s.bot_level === "easy" || s.bot_level === "hard" ? s.bot_level : "normal";
 
   const host = room.players.find((p) => p.is_host);
   const iAmHost = host && host.sid === mySid;
@@ -335,6 +336,18 @@ function renderRoom() {
     if (p.is_host) div.appendChild(tag("ведущий", "host"));
     if (p.is_bot) div.appendChild(tag("бот", "bot"));
     if (!p.connected) div.appendChild(tag("офлайн"));
+    if (p.is_bot) {
+      const lv = document.createElement("select");
+      lv.className = "bot-level";
+      lv.title = "Сложность бота";
+      [["easy", "простак"], ["normal", "обычный"], ["hard", "хитрец"]].forEach(([v, t]) => {
+        const o = document.createElement("option"); o.value = v; o.textContent = t; lv.appendChild(o);
+      });
+      lv.value = p.bot_level || "normal";
+      lv.disabled = !iAmHost;
+      lv.onchange = () => send({ type: "set_bot_level", sid: p.sid, level: lv.value });
+      div.appendChild(lv);
+    }
     if (iAmHost) {
       const acts = document.createElement("div");
       acts.className = "seat-actions";
@@ -1614,13 +1627,14 @@ function init() {
     setTimeout(connect, 300);
   });
 
-  ["s-deck", "s-decks", "s-rounds", "s-mult", "s-price", "s-throw-mode"].forEach((id) =>
+  ["s-deck", "s-decks", "s-rounds", "s-mult", "s-price", "s-throw-mode", "s-bot-level"].forEach((id) =>
     on(id, "change", () => send({
       type: "set_settings",
       settings: {
         deck_size: +$("s-deck").value, num_decks: +$("s-decks").value,
         num_rounds: +$("s-rounds").value, multiplier: +$("s-mult").value, price: +$("s-price").value,
         throw_mode: $("s-throw-mode").value,
+        bot_level: $("s-bot-level").value,
       },
     }))
   );

@@ -10,7 +10,7 @@ import asyncio
 import random
 import secrets
 
-from .ai import bot_choose
+from .ai import DEFAULT_BOT_LEVEL, LEVEL_LABELS, bot_choose
 from .engine import DurakGame, GameError, PHASE_BREAK, PHASE_LINGER, PHASE_FIRST, PHASE_FIRST
 from .security import (
     MAX_BOT_DELAY,
@@ -20,10 +20,18 @@ from .security import (
     MAX_ROOMS,
     MAX_SEATS,
     MIN_BOT_DELAY,
+    BOT_LEVELS,
     ROOM_ID_BYTES,
     clean_settings,
     clean_text,
 )
+
+
+def clean_level(value) -> str:
+    level = str(value if value is not None else "").strip().lower()
+    if level not in BOT_LEVELS:
+        raise GameError("Сложность бота бывает «простак», «обычный» или «хитрец»")
+    return level
 
 DEFAULT_SETTINGS = {
     "deck_size": 36,
@@ -33,24 +41,30 @@ DEFAULT_SETTINGS = {
     "price": 1.0,
     "bot_delay": 1.5,
     "throw_mode": "circle",
+    "bot_level": DEFAULT_BOT_LEVEL,
 }
 
 
 class Seat:
-    def __init__(self, name: str, is_bot: bool = False) -> None:
+    def __init__(self, name: str, is_bot: bool = False, bot_level: str | None = None) -> None:
         self.sid = secrets.token_hex(4)
         self.token = secrets.token_hex(16)
         self.name = clean_text(name, MAX_NAME, default="Бот" if is_bot else "Игрок")
         self.is_bot = is_bot
+        # сложность конкретного бота; None — берётся общая настройка стола
+        self.bot_level = bot_level
         self.connected = True
         self.send = None  # async callable(dict) -> None
 
-    def public(self, idx: int, host_sid: str) -> dict:
+    def public(self, idx: int, host_sid: str, default_level: str = DEFAULT_BOT_LEVEL) -> dict:
+        level = self.bot_level or default_level
         return {
             "seat": idx,
             "sid": self.sid,
             "name": self.name,
             "is_bot": self.is_bot,
+            "bot_level": level if self.is_bot else None,
+            "bot_level_label": LEVEL_LABELS.get(level, "") if self.is_bot else "",
             "connected": self.connected,
             "is_host": self.sid == host_sid,
         }
@@ -85,7 +99,8 @@ class Room:
                 "state": self.state,
                 "host_sid": self.host_sid,
                 "settings": {k: v for k, v in self.settings.items() if k != "bot_delay"},
-                "players": [s.public(i, self.host_sid) for i, s in enumerate(self.seats)],
+                "players": [s.public(i, self.host_sid, self.settings.get("bot_level", DEFAULT_BOT_LEVEL))
+                            for i, s in enumerate(self.seats)],
             },
         }
 
@@ -140,10 +155,10 @@ class Room:
                 return s
         return None
 
-    def add_seat(self, name: str, is_bot: bool = False) -> Seat:
+    def add_seat(self, name: str, is_bot: bool = False, bot_level: str | None = None) -> Seat:
         if len(self.seats) >= MAX_SEATS:
             raise GameError(f"За столом уже максимум мест ({MAX_SEATS})")
-        seat = Seat(name, is_bot)
+        seat = Seat(name, is_bot, bot_level)
         low = seat.name.lower()
         if any(s.name.lower() == low for s in self.seats):
             raise GameError(f"Имя «{seat.name}» уже занято за этим столом")
@@ -184,13 +199,31 @@ class Room:
             n += 1
         return f"Игрок {n}"
 
-    async def set_bot(self, sid: str, is_bot: bool) -> Seat:
+    async def set_bot(self, sid: str, is_bot: bool, bot_level: str | None = None) -> Seat:
         """Перевести место в бота (или вернуть управление) — под блокировкой."""
         async with self._lock:
             seat = self.find_by_sid(sid)
             if seat is None:
                 raise GameError("Место не найдено")
             seat.is_bot = bool(is_bot)
+            if seat.is_bot:
+                if bot_level is not None:
+                    seat.bot_level = clean_level(bot_level)
+                if seat.bot_level is None:
+                    seat.bot_level = self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+            else:
+                seat.bot_level = None
+            return seat
+
+    async def set_bot_level(self, sid: str, level: str) -> Seat:
+        """Сменить сложность конкретного бота — под блокировкой."""
+        async with self._lock:
+            seat = self.find_by_sid(sid)
+            if seat is None:
+                raise GameError("Место не найдено")
+            if not seat.is_bot:
+                raise GameError("Это место занимает человек — сложность задаётся только боту")
+            seat.bot_level = clean_level(level)
             return seat
 
     async def add_chat(self, seat: Seat, text: str) -> None:
@@ -407,7 +440,11 @@ class Room:
                         continue
                     self._turn_seq += 1
                     try:
-                        action = bot_choose(self.game, cur)
+                        level = None
+                        if 0 <= cur < len(self.seats):
+                            level = self.seats[cur].bot_level
+                        level = level or self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+                        action = bot_choose(self.game, cur, level)
                     except Exception:  # noqa: BLE001
                         action = self._safe_action(cur)
                     try:
