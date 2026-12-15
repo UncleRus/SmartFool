@@ -41,7 +41,6 @@ DEFAULT_SETTINGS = {
     "price": 1.0,
     "bot_delay": 1.5,
     "throw_mode": "circle",
-    "bot_level": DEFAULT_BOT_LEVEL,
 }
 
 
@@ -51,13 +50,15 @@ class Seat:
         self.token = secrets.token_hex(16)
         self.name = clean_text(name, MAX_NAME, default="Бот" if is_bot else "Игрок")
         self.is_bot = is_bot
-        # сложность конкретного бота; None — берётся общая настройка стола
+        # сложность конкретного бота: у каждого своя, общей настройки нет
+        if is_bot and bot_level is None:
+            bot_level = DEFAULT_BOT_LEVEL
         self.bot_level = bot_level
         self.connected = True
         self.send = None  # async callable(dict) -> None
 
-    def public(self, idx: int, host_sid: str, default_level: str = DEFAULT_BOT_LEVEL) -> dict:
-        level = self.bot_level or default_level
+    def public(self, idx: int, host_sid: str) -> dict:
+        level = self.bot_level or DEFAULT_BOT_LEVEL
         return {
             "seat": idx,
             "sid": self.sid,
@@ -99,8 +100,7 @@ class Room:
                 "state": self.state,
                 "host_sid": self.host_sid,
                 "settings": {k: v for k, v in self.settings.items() if k != "bot_delay"},
-                "players": [s.public(i, self.host_sid, self.settings.get("bot_level", DEFAULT_BOT_LEVEL))
-                            for i, s in enumerate(self.seats)],
+                "players": [s.public(i, self.host_sid) for i, s in enumerate(self.seats)],
             },
         }
 
@@ -210,7 +210,7 @@ class Room:
                 if bot_level is not None:
                     seat.bot_level = clean_level(bot_level)
                 if seat.bot_level is None:
-                    seat.bot_level = self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+                    seat.bot_level = DEFAULT_BOT_LEVEL
             else:
                 seat.bot_level = None
             self._sync_game_seat(seat)
@@ -271,7 +271,7 @@ class Room:
         return True, ""
 
     def _effective_bot_level(self, seat: Seat) -> str:
-        return seat.bot_level or self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+        return seat.bot_level or DEFAULT_BOT_LEVEL
 
     def _players_for_game(self) -> list[dict]:
         return [
@@ -471,7 +471,7 @@ class Room:
                         level = None
                         if 0 <= cur < len(self.seats):
                             level = self.seats[cur].bot_level
-                        level = level or self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+                        level = level or DEFAULT_BOT_LEVEL
                         action = bot_choose(self.game, cur, level)
                     except Exception:  # noqa: BLE001
                         action = self._safe_action(cur)

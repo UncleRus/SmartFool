@@ -118,8 +118,8 @@ with connect("http://127.0.0.1:8000") as host:
     until(host, "room")
     players = room.room_json()["room"]["players"]
     bot_levels = [p["bot_level"] for p in players if p["is_bot"]]
-    check("уровень бота задаётся отдельно и не сбрасывается настройкой стола",
-          bot_levels == ["hard"] and room.settings["bot_level"] == "easy", (bot_levels, room.settings["bot_level"]))
+    check("уровень бота задаётся отдельно, общей настройки сложности нет",
+          bot_levels == ["hard"] and "bot_level" not in room.settings, (bot_levels, room.settings.get("bot_level")))
     host.send_json({"type": "set_bot_level", "sid": bot_sid, "level": "идиот"})
     check("неизвестная сложность бота отвергнута", "сложность" in error_of(host).lower())
     host.send_json({"type": "set_bot_level", "sid": host_sid, "level": "easy"})
