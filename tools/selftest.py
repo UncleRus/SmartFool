@@ -642,6 +642,88 @@ def check_throw_modes() -> None:
     assert len(g.bity[dfn]) == 6, "все шесть карт стола ушли в отбой"
 
 
+def check_hard_throw_no_points() -> None:
+    """«Хитрец» не подкидывает карты с очками и козыри, пока колода не пуста."""
+    from server.ai import _hard_candidates
+
+    def setup(deck_left: int, hand: list[dict], table_ranks: list[str]):
+        g = DurakGame(
+            [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(3)],
+            num_rounds=2, seed=5, throw_mode="priority",
+        )
+        g.start_first_turn()
+        g.trump = "d"
+        g.deck = [{"suit": "h", "rank": "6", "id": f"X{i}"} for i in range(deck_left)]
+        g.hands[g.attacker] = []
+        g.hands[g.defender] = [{"suit": "h", "rank": "9", "id": "H9"}]
+        g.hands[2] = list(hand)
+        g.table = [{"attack": {"suit": "c", "rank": r, "id": "T" + r}, "defense": None}
+                   for r in table_ranks]
+        g.limit = 6
+        g.phase = PHASE_THROW
+        g.throw_mode = "priority"
+        g.throw_order = [2]
+        g.throw_pos = 0
+        g.passed = set()
+        return g
+
+    # с колодой: десятка, туз и козырь в подкидывание не идут
+    g = setup(3, [{"suit": "c", "rank": "10", "id": "H10"},
+                  {"suit": "c", "rank": "A", "id": "HA"},
+                  {"suit": "d", "rank": "7", "id": "H7"},
+                  {"suit": "h", "rank": "6", "id": "H6"}], ["10", "A", "7", "6"])
+    cands = _hard_candidates(g, 2)
+    thrown = set()
+    for c in cands:
+        if c["type"] == "throw":
+            thrown.update(c["cards"])
+    assert thrown == {"H6"}, f"с колодой подкидывать можно только пустую 6h: {cands}"
+    assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
+
+    # колода пуста: те же карты подкидывать можно
+    g = setup(0, [{"suit": "c", "rank": "10", "id": "H10"},
+                  {"suit": "c", "rank": "A", "id": "HA"},
+                  {"suit": "d", "rank": "7", "id": "H7"},
+                  {"suit": "h", "rank": "6", "id": "H6"}], ["10", "A", "7", "6"])
+    cands = _hard_candidates(g, 2)
+    thrown = set()
+    for c in cands:
+        if c["type"] == "throw":
+            thrown.update(c["cards"])
+    assert {"H10", "HA", "H7", "H6"} <= thrown, f"без колоды доступны все карты: {cands}"
+
+
+def check_normal_throw() -> None:
+    """«Обычный» подкидывает допустимые карты, а не только «пустые» некозыри.
+
+    Ошибка: бот-«Обычный» пасовал, хотя мог подкинуть, — копил руку и
+    проигрывал даже «Простаку».
+    """
+    from server.ai import _normal_choose, _uncovered
+    g = DurakGame(
+        [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(3)],
+        num_rounds=2, seed=5, throw_mode="priority",
+    )
+    g.start_first_turn()
+    g.trump = "d"
+    g.deck = [{"suit": "h", "rank": "6", "id": "X1"}]
+    g.hands[g.attacker] = []
+    g.hands[g.defender] = [{"suit": "h", "rank": "9", "id": "H9"}]
+    g.hands[2] = [{"suit": "d", "rank": "7", "id": "DS7"},
+                  {"suit": "c", "rank": "8", "id": "C8"},
+                  {"suit": "h", "rank": "6", "id": "H6"}]
+    g.table = [{"attack": {"suit": "c", "rank": "8", "id": "T8"}, "defense": None},
+               {"attack": {"suit": "c", "rank": "7", "id": "T7"}, "defense": None}]
+    g.limit = 4
+    g.phase = PHASE_THROW
+    g.throw_order = [2]
+    g.throw_pos = 0
+    g.passed = set()
+    act = _normal_choose(g, 2)
+    assert act["type"] == "throw", f"обычный должен подкидывать: {act}"
+    assert act["cards"] == ["C8", "DS7"], f"сначала некозырь без очков, затем козырь: {act['cards']}"
+
+
 def check_bot_cover_first() -> None:
     """Бот не начинает крыть, если все открытые карты покрыть нельзя (m10459).
 
@@ -730,6 +812,10 @@ def main() -> int:
     print("добор из колоды: сервер сообщает кому и сколько: ok")
     check_bot_cover_first()
     print("бот оценивает покрытие всех карт до защиты: ok")
+    check_hard_throw_no_points()
+    print("хитрец не подкидывает очки и козыри при непустой колоде: ok")
+    check_normal_throw()
+    print("обычный подкидывает допустимые карты, некозыри без очков — первыми: ok")
     check_bot_levels()
     configs = [
         (2, 36, 1, 5, 2),

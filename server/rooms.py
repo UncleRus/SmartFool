@@ -124,7 +124,7 @@ class Room:
         for i, seat in enumerate(self.seats):
             if seat.send is not None and seat.connected:
                 try:
-                    await seat.send(self.game.view(i))
+                    await seat.send(self._decorate_view(self.game.view(i)))
                 except Exception:  # noqa: BLE001
                     seat.connected = False
         if self.game.finished:
@@ -213,6 +213,7 @@ class Room:
                     seat.bot_level = self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
             else:
                 seat.bot_level = None
+            self._sync_game_seat(seat)
             return seat
 
     async def set_bot_level(self, sid: str, level: str) -> Seat:
@@ -224,6 +225,7 @@ class Room:
             if not seat.is_bot:
                 raise GameError("Это место занимает человек — сложность задаётся только боту")
             seat.bot_level = clean_level(level)
+            self._sync_game_seat(seat)
             return seat
 
     async def add_chat(self, seat: Seat, text: str) -> None:
@@ -256,7 +258,7 @@ class Room:
             return False, "Нужно минимум 2 места"
         try:
             DurakGame(
-                [{"id": s.sid, "name": s.name, "is_bot": s.is_bot} for s in self.seats],
+                self._players_for_game(),
                 deck_size=int(self.settings["deck_size"]),
                 num_decks=int(self.settings["num_decks"]),
                 num_rounds=int(self.settings["num_rounds"]),
@@ -268,13 +270,39 @@ class Room:
             return False, str(exc)
         return True, ""
 
+    def _effective_bot_level(self, seat: Seat) -> str:
+        return seat.bot_level or self.settings.get("bot_level", DEFAULT_BOT_LEVEL)
+
+    def _players_for_game(self) -> list[dict]:
+        return [
+            {"id": s.sid, "name": s.name, "is_bot": s.is_bot,
+             "bot_level": self._effective_bot_level(s) if s.is_bot else None}
+            for s in self.seats
+        ]
+
+    def _decorate_view(self, view: dict) -> dict:
+        """Добавить к представлению игры подписи сложности ботов."""
+        for pl in view.get("players", []):
+            lvl = pl.get("bot_level") if pl.get("is_bot") else None
+            pl["bot_level_label"] = LEVEL_LABELS.get(lvl, "") if lvl else ""
+        return view
+
+    def _sync_game_seat(self, seat: Seat) -> None:
+        """После смены бота/сложности в лобби или в партии — обновить и движок."""
+        if self.game is None:
+            return
+        idx = next((i for i, s in enumerate(self.seats) if s.sid == seat.sid), None)
+        if idx is None or idx >= len(self.game.players):
+            return
+        self.game.players[idx]["is_bot"] = seat.is_bot
+        self.game.players[idx]["bot_level"] = self._effective_bot_level(seat) if seat.is_bot else None
+
     async def start_game(self) -> None:
         ok, reason = self.can_start()
         if not ok:
             raise GameError(reason)
-        players = [{"id": s.sid, "name": s.name, "is_bot": s.is_bot} for s in self.seats]
         self.game = DurakGame(
-            players,
+            self._players_for_game(),
             deck_size=int(self.settings["deck_size"]),
             num_decks=int(self.settings["num_decks"]),
             num_rounds=int(self.settings["num_rounds"]),

@@ -65,7 +65,12 @@ class DurakGame:
             raise GameError("Нужно минимум 2 игрока")
         if self.n > 8:
             raise GameError("Максимум 8 игроков за столом")
-        self.players = [{"id": p["id"], "name": p["name"], "is_bot": bool(p.get("is_bot"))} for p in players]
+        self.players = [
+            {"id": p["id"], "name": p["name"], "is_bot": bool(p.get("is_bot")),
+             # сложность бота (easy/normal/hard); None — не задана
+             "bot_level": p.get("bot_level")}
+            for p in players
+        ]
         # Параметры партии проверяем и здесь: движок не должен принимать
         # заведомо неверные значения даже в обход веб-слоя.
         if deck_size not in (36, 52):
@@ -731,6 +736,7 @@ class DurakGame:
                 {
                     "name": pl["name"],
                     "is_bot": pl["is_bot"],
+                    "bot_level": pl.get("bot_level"),
                     "connected": pl.get("connected", True),
                     "hand_count": len(self.hands[i]),
                     "bita_count": sum(card_points(c) for c in self.bity[i]),

@@ -422,6 +422,8 @@ function statusLine() {
   return "";
 }
 
+const BOT_LEVEL_LABELS = { easy: "простак", normal: "обычный", hard: "хитрец" };
+
 function tag(text, cls) {
   const s = document.createElement("span");
   s.className = "tag " + (cls || "");
@@ -655,6 +657,7 @@ function computeGeo() {
   GEO.seatW = GEO.touch
     ? Math.round(Math.min(GEO.sideActions ? 132 : 150, Math.max(84, W * (GEO.sideActions ? 0.12 : 0.2))))
     : 158;
+  GEO.seatH = Math.max(GEO.seatH, measuredSeatH());
 }
 
 /* настоящая высота плашки места: у чужого места есть веер рубашек и строка
@@ -665,7 +668,8 @@ function measuredSeatH() {
   const key = [GEO.seatW, GEO.touch, isMobile()].join("|");
   if (seatProbe && seatProbe.key === key) return seatProbe.h;
   const fake = { name: "Проверка", hand_count: 9, bita_count: 0, score: 0,
-                 is_bot: true, connected: true, in_kon: true };
+                 is_bot: true, bot_level: "normal", bot_level_label: "Обычный",
+                 connected: true, in_kon: true, __probe_role: true };
   const el = seatElement(fake, 998);
   el.style.cssText += ";position:absolute;left:-9999px;top:0;visibility:hidden;" +
     "pointer-events:none;width:" + GEO.seatW + "px";
@@ -791,7 +795,7 @@ function sceneEngine() {
 const seatEls = new Map();
 
 function seatSignature(p, i) {
-  return [p.name, p.hand_count, p.bita_count, p.score, p.is_bot, p.connected, p.in_kon,
+  return [p.name, p.hand_count, p.bita_count, p.score, p.is_bot, p.bot_level || "", p.connected, p.in_kon,
     i === state.you, i === state.current, i === state.attacker, i === state.defender,
     i === state.took, i === state.thrower,
     state.finished, state.phase].join("|");
@@ -821,6 +825,16 @@ function seatElement(p, i) {
   const name = document.createElement("div");
   name.className = "pname";
   name.textContent = p.name + (i === state.you ? " (вы)" : "");
+  /* уровень бота — после имени, как «Бот 1 (простак)» */
+  if (p.is_bot) {
+    const lvl = p.bot_level_label || BOT_LEVEL_LABELS[p.bot_level] || "";
+    if (lvl) {
+      const sp = document.createElement("span");
+      sp.className = "plvl";
+      sp.textContent = " (" + lvl.toLowerCase() + ")";
+      name.appendChild(sp);
+    }
+  }
   d.appendChild(name);
 
   const meta = document.createElement("div");
@@ -835,6 +849,7 @@ function seatElement(p, i) {
   d.appendChild(meta2);
 
   const bd = document.createElement("div");
+  bd.className = "pbadges";
   if (!p.in_kon) bd.appendChild(tag("вышел из кона"));
   if (state.phase === "first" && state.first_move && i === state.first_move.player) {
     bd.appendChild(tag("первый ход", "first"));
@@ -845,7 +860,8 @@ function seatElement(p, i) {
   const role = i === state.attacker || i === state.defender ||
     i === state.took || i === state.thrower ||
     (state.phase === "first" && state.first_move && i === state.first_move.player);
-  if (p.is_bot && !role) bd.appendChild(tag("бот"));
+  /* пробная плашка для замера высоты: учитываем и строку роли, и строку уровня */
+  if (p.__probe_role) bd.appendChild(tag("защищается", "def"));
   if (!p.connected) bd.appendChild(tag("офлайн"));
   if (bd.children.length) d.appendChild(bd);
 
