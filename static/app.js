@@ -1354,7 +1354,9 @@ function btn(label, fn, disabled, cls) {
 function renderLog() {
   const box = $("log");
   box.innerHTML = "";
-  (state.log || []).forEach((line) => {
+  /* журнал всей партии (с уровнями ботов и сменой управления местом);
+     старые серверы присылают только лог текущего кона */
+  (state.game_log || state.log || []).forEach((line) => {
     const d = document.createElement("div");
     d.innerHTML = paintSuits(line);
     box.appendChild(d);

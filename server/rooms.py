@@ -276,26 +276,36 @@ class Room:
     def _players_for_game(self) -> list[dict]:
         return [
             {"id": s.sid, "name": s.name, "is_bot": s.is_bot,
-             "bot_level": self._effective_bot_level(s) if s.is_bot else None}
+             # отключившийся человек: за место играет компьютер, но место остаётся его
+             "stand_in": (not s.is_bot) and not s.connected,
+             "bot_level": self._effective_bot_level(s) if (s.is_bot or not s.connected) else None}
             for s in self.seats
         ]
 
     def _decorate_view(self, view: dict) -> dict:
         """Добавить к представлению игры подписи сложности ботов."""
         for pl in view.get("players", []):
-            lvl = pl.get("bot_level") if pl.get("is_bot") else None
+            lvl = pl.get("bot_level") if (pl.get("is_bot") or pl.get("stand_in")) else None
             pl["bot_level_label"] = LEVEL_LABELS.get(lvl, "") if lvl else ""
         return view
 
-    def _sync_game_seat(self, seat: Seat) -> None:
-        """После смены бота/сложности в лобби или в партии — обновить и движок."""
-        if self.game is None:
+    def _sync_game_seat(self, seat: Seat | None) -> None:
+        """После смены бота/сложности/связи в лобби или в партии — обновить движок."""
+        if self.game is None or seat is None:
             return
         idx = next((i for i, s in enumerate(self.seats) if s.sid == seat.sid), None)
         if idx is None or idx >= len(self.game.players):
             return
-        self.game.players[idx]["is_bot"] = seat.is_bot
-        self.game.players[idx]["bot_level"] = self._effective_bot_level(seat) if seat.is_bot else None
+        # место человека без связи ведёт компьютер, пока игрок не вернётся
+        stand_in = (not seat.is_bot) and not seat.connected
+        self.game.set_seat_state(
+            idx, seat.is_bot, self._effective_bot_level(seat),
+            stand_in=stand_in,
+        )
+
+    def _sync_all_game_seats(self) -> None:
+        for seat in self.seats:
+            self._sync_game_seat(seat)
 
     async def start_game(self) -> None:
         ok, reason = self.can_start()

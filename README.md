@@ -113,6 +113,7 @@ tools/export_atlas.py   нарезка карт из SVG-листов tools/card
 tools/export_cards.py   нарезка карт из колоды KDE (svgz)
 tools/selftest.py       прогон бот-в-бота + проверка баланса контроля
 tools/ws_test.py        сквозной тест протокола (TestClient)
+tools/log_test.py       журнал партии: уровни ботов, смена сложности, подмена
 tools/sub_test.py       тест подмены человека ботом на живом сервере
 tools/throw_test.py     приоритет подкидывания: право уходит только по «пасу»
 tools/break_test.py     пауза между конами: подтверждение игроков или таймаут
@@ -143,6 +144,7 @@ README-build-win.md как собрать Windows-пакет: зависимос
 ./.venv/bin/python tools/selftest.py      # 1500 партий бот-в-бота, контроль 120×колод
 ./.venv/bin/python tools/ws_test.py       # протокол, партия до конца
 ./.venv/bin/python tools/sub_test.py      # обрыв игрока → бот играет за него → возврат
+./.venv/bin/python tools/log_test.py      # журнал партии: уровни ботов и смена управления
 ./.venv/bin/python tools/throw_test.py    # подкидывает тот, кто не сказал «пас»
 ./.venv/bin/python tools/break_test.py    # кон ждёт подтверждения или минуту
 ./.venv/bin/python tools/sec_test.py      # 35 проверок защиты (по отчёту об уязвимостях)

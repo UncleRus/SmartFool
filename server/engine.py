@@ -38,6 +38,13 @@ BREAK_SECONDS = 60.0      # сколько ждём подтверждения �
 
 DECK_TOTAL_POINTS = 120   # очков в одной колоде по номиналам
 
+# Подписи уровней бота для журнала партии (ключи — как в server/security.py)
+BOT_LEVEL_LABELS = {
+    "easy": "Простак",
+    "normal": "Обычный",
+    "hard": "Хитрец",
+}
+
 
 class GameError(Exception):
     """Нарушение правил или недопустимое действие."""
@@ -67,6 +74,8 @@ class DurakGame:
             raise GameError("Максимум 8 игроков за столом")
         self.players = [
             {"id": p["id"], "name": p["name"], "is_bot": bool(p.get("is_bot")),
+             # место человека, за которое временно играет бот (обрыв соединения)
+             "stand_in": bool(p.get("stand_in")),
              # сложность бота (easy/normal/hard); None — не задана
              "bot_level": p.get("bot_level")}
             for p in players
@@ -121,8 +130,11 @@ class DurakGame:
         self.finished = False
         self.balances: list[float] = []
         self.money: list[float] = []
-        self.log: list[str] = []
+        self.log: list[str] = []          # строки текущего кона
+        self.game_log: list[str] = []     # весь журнал партии (для «Логов»)
 
+        # шапка журнала на всю партию: кто за столом и каким уровнем играют боты
+        self._log(self._lineup_text())
         self._start_round()
 
     # ------------------------------------------------------------------ #
@@ -140,11 +152,81 @@ class DurakGame:
 
     def _log(self, msg: str) -> None:
         self.log.append(msg)
+        self.game_log.append(msg)
         if len(self.log) > 200:
             del self.log[: len(self.log) - 200]
+        if len(self.game_log) > 5000:
+            del self.game_log[: len(self.game_log) - 5000]
+
+    def _lineup_text(self) -> str:
+        """Состав стола с уровнями ботов — шапка журнала на всю партию."""
+        parts = []
+        for i, pl in enumerate(self.players):
+            if pl.get("is_bot"):
+                parts.append(f"{pl['name']} — бот, {self._level_label(i)}")
+            elif pl.get("stand_in"):
+                parts.append(f"{pl['name']} — офлайн, играет бот ({self._level_label(i)})")
+            else:
+                parts.append(f"{pl['name']} — человек")
+        return "За столом: " + "; ".join(parts) + "."
 
     def name(self, p: int) -> str:
         return self.players[p]["name"]
+
+    def _level_label(self, p: int) -> str:
+        pl = self.players[p]
+        lvl = pl.get("bot_level") or "normal"
+        return BOT_LEVEL_LABELS.get(lvl, lvl)
+
+    def _who(self, p: int) -> str:
+        """Имя игрока для строк журнала: у бота в скобках его уровень,
+        у отключившегося человека — пометка, что за него играет бот."""
+        if p is None or not 0 <= p < self.n:
+            return "неизвестный игрок"
+        pl = self.players[p]
+        nm = pl["name"]
+        if pl.get("is_bot"):
+            return f"{nm} ({self._level_label(p)})"
+        if pl.get("stand_in"):
+            return f"{nm} [бот: {self._level_label(p)}]"
+        return nm
+
+    def set_seat_state(self, p: int, is_bot: bool, bot_level: str | None = None,
+                       stand_in: bool = False) -> None:
+        """Синхронизировать место с комнатой и записать изменение в журнал.
+
+        is_bot — место-бот; stand_in — место человека, за которое временно
+        играет компьютер (соединение оборвалось); иначе — человек играет сам.
+        """
+        if not 0 <= p < self.n:
+            return
+        pl = self.players[p]
+        was_bot = bool(pl.get("is_bot"))
+        was_stand = bool(pl.get("stand_in"))
+        old_lvl = pl.get("bot_level")
+        new_play_bot = bool(is_bot) or bool(stand_in)
+        new_lvl = (bot_level or "normal") if new_play_bot else None
+        pl["is_bot"] = bool(is_bot)
+        pl["stand_in"] = bool(stand_in)
+        pl["bot_level"] = new_lvl
+        if not new_play_bot:
+            if was_bot:
+                self._log(f"{pl['name']} снова играет сам (место человека).")
+            elif was_stand:
+                self._log(f"{pl['name']} вернулся за стол — снова играет сам.")
+            return
+        label = BOT_LEVEL_LABELS.get(new_lvl, new_lvl)
+        if is_bot and not was_bot:
+            self._log(f"{pl['name']} теперь под управлением компьютера ({label}).")
+        elif is_bot and was_bot:
+            if old_lvl != new_lvl:
+                old_label = BOT_LEVEL_LABELS.get(old_lvl, old_lvl) if old_lvl else "не задан"
+                self._log(f"Сложность {pl['name']}: {old_label} → {label}.")
+        elif stand_in and not was_stand:
+            self._log(f"{pl['name']} отключился — за его место играет бот ({label}).")
+        elif stand_in and was_stand and old_lvl != new_lvl:
+            old_label = BOT_LEVEL_LABELS.get(old_lvl, old_lvl) if old_lvl else "не задан"
+            self._log(f"Бот за {pl['name']}: сложность {old_label} → {label}.")
 
     def _hand_ids(self, p: int) -> list[str]:
         return [c["id"] for c in self.hands[p]]
@@ -268,12 +350,12 @@ class DurakGame:
         self.first_started = time.monotonic() if announce else 0.0
         self._log(
             f"Кон {self.round_no}. Козырь: {SUIT_SYMBOL[self.trump]} {SUIT_NAME_RU[self.trump]}. "
-            f"Сдаёт: {self.name(self.dealer)}."
-            + ("" if announce else f" Заходит: {self.name(self.attacker)}.")
+            f"Сдаёт: {self._who(self.dealer)}."
+            + ("" if announce else f" Заходит: {self._who(self.attacker)}.")
         )
         if announce:
             self._log(
-                f"Первый ход за {self.name(self.attacker)}: у него младший козырь "
+                f"Первый ход за {self._who(self.attacker)}: у него младший козырь "
                 f"{card_str(self.first_card)}."
             )
 
@@ -310,7 +392,7 @@ class DurakGame:
         self.pass_count = 0
         self.passed = set()
         self.last_thrower = None
-        self._log(f"\u2014 Новый ход. Заходит {self.name(attacker)}, защищается {self.name(self.defender)}.")
+        self._log(f"\u2014 Новый ход. Заходит {self._who(attacker)}, защищается {self._who(self.defender)}.")
         # детект зависания: повтор стартовой позиции хода => тупик
         self.turn_count += 1
         sig = self._position_signature()
@@ -358,7 +440,7 @@ class DurakGame:
             return
         self.phase = PHASE_ATTACK
         self.first_started = 0.0
-        self._log(f"Первый ход. Заходит {self.name(self.attacker)}, защищается {self.name(self.defender)}.")
+        self._log(f"Первый ход. Заходит {self._who(self.attacker)}, защищается {self._who(self.defender)}.")
 
     def waiting_names(self) -> list[str]:
         """Кого ещё ждём с подтверждением следующего кона."""
@@ -422,7 +504,7 @@ class DurakGame:
         for c in cards:
             self._pull(p, c["id"])
             self.table.append({"attack": c, "defense": None, "attack_by": p})
-        self._log(f"{self.name(p)} заходит: " + ", ".join(card_str(c) for c in cards))
+        self._log(f"{self._who(p)} заходит: " + ", ".join(card_str(c) for c in cards))
         self.phase = PHASE_DEFEND
 
     def _do_defend(self, p: int, attack_id: str, card_id: str) -> None:
@@ -438,7 +520,7 @@ class DurakGame:
             raise GameError("Эта карта не бьёт карту атаки")
         self._pull(p, card_id)
         slot["defense"] = card
-        self._log(f"{self.name(p)} бьёт {card_str(slot['attack'])} -> {card_str(card)}")
+        self._log(f"{self._who(p)} бьёт {card_str(slot['attack'])} -> {card_str(card)}")
         if not self.uncovered():
             self._defense_complete()
 
@@ -462,7 +544,7 @@ class DurakGame:
         for c in cards:
             self._pull(p, c["id"])
             self.table.append({"attack": c, "defense": None, "attack_by": p})
-        self._log(f"{self.name(p)} подкидывает: " + ", ".join(card_str(c) for c in cards))
+        self._log(f"{self._who(p)} подкидывает: " + ", ".join(card_str(c) for c in cards))
         self.last_thrower = p
         self.pass_count = 0
         self.phase = PHASE_DEFEND
@@ -472,10 +554,10 @@ class DurakGame:
             self.passed.add(p)
             nxt = self._priority_thrower()
             if nxt is None:
-                self._log(f"{self.name(p)} — пас. Все сказали «пас».")
+                self._log(f"{self._who(p)} — пас. Все сказали «пас».")
                 self._end_turn("bito")
                 return
-            self._log(f"{self.name(p)} — пас.")
+            self._log(f"{self._who(p)} — пас.")
             self.throw_order = self._throw_candidates()
             self.throw_pos = self.throw_order.index(nxt)
             self.pass_count = len(self.passed)
@@ -484,10 +566,10 @@ class DurakGame:
         self.pass_count += 1
         order = [q for q in self._cw(self.attacker) if q != self.defender and self.hands[q]]
         if not order or self.pass_count >= len(order):
-            self._log(f"{self.name(p)} — пас. Все сказали «пас».")
+            self._log(f"{self._who(p)} — пас. Все сказали «пас».")
             self._end_turn("bito")
             return
-        self._log(f"{self.name(p)} — пас.")
+        self._log(f"{self._who(p)} — пас.")
         self.throw_order = order
         cand = [q for q in self._cw(p)[1:] if q in order]
         self.throw_pos = order.index(cand[0]) if cand else 0
@@ -560,10 +642,10 @@ class DurakGame:
                   "attack_by": s.get("attack_by")} for s in self.table]
         if result == "bito":
             self.bity[self.defender].extend(cards)
-            self._log(f"{self.name(self.defender)} отбился.")
+            self._log(f"{self._who(self.defender)} отбился.")
         else:
             self.hands[self.defender].extend(cards)
-            self._log(f"{self.name(self.defender)} забирает карты со стола.")
+            self._log(f"{self._who(self.defender)} забирает карты со стола.")
         self.table = []
 
         self._draw()
@@ -621,7 +703,7 @@ class DurakGame:
             for p in range(self.n):
                 if self.in_kon[p] and not self.hands[p]:
                     self.in_kon[p] = False
-                    self._log(f"{self.name(p)} вышел из кона.")
+                    self._log(f"{self._who(p)} вышел из кона.")
 
     def _finish_round(self, durak: int | None, stalemate: bool = False) -> None:
         bita_sums = [sum(card_points(c) for c in self.bity[p]) for p in range(self.n)]
@@ -634,7 +716,7 @@ class DurakGame:
                 delta[p] = bita_sums[p]
             delta[durak] = bita_sums[durak] - hand_value * self.multiplier
             self._log(
-                f"Кон {self.round_no} окончен. Дурак: {self.name(durak)}. "
+                f"Кон {self.round_no} окончен. Дурак: {self._who(durak)}. "
                 f"Контроль: {control}/{expected}."
             )
         else:
@@ -795,6 +877,7 @@ class DurakGame:
             "table_ranks": sorted(self.table_ranks(), key=rank_strength),
             "legal": self.legal(p),
             "log": self.log[-40:],
+            "game_log": self.game_log[-400:],
             "finished": self.finished,
             "round_results": self.round_results,
             "balances": self.balances,

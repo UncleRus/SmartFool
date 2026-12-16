@@ -218,6 +218,8 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
         seat.send = seat_send
         seat.connected = True
         session.room, session.seat = room, seat
+        # человек вернулся за своё место — движок и журнал должны это знать
+        room._sync_game_seat(seat)
         await _send(session.ws, {"type": "welcome", "sid": seat.sid, "token": seat.token, "room": room.id})
         await room.send_state()
         # после возвращения человека могло стать снова его (или уже бота) — пересмотрим
@@ -280,6 +282,7 @@ async def _dispatch(session: Session, msg: dict, seat_send, peer: str) -> None:
                 await seat2.send({"type": "notice", "message": note})
             except Exception:  # noqa: BLE001
                 seat2.connected = False
+                room._sync_game_seat(seat2)
         await room.send_state()
         if room.state == "playing":
             await room.sync_first()
@@ -340,6 +343,7 @@ async def _on_disconnect(session: Session) -> None:
     else:
         # в игре место остаётся, им управляет бот (подмена человека)
         if room.game is not None and not room.game.finished:
+            room._sync_game_seat(seat)
             await room.send_state()
             await room.sync_first()
             await room.sync_break()

@@ -790,6 +790,61 @@ def check_bot_levels() -> None:
     print("уровни ботов: easy/normal/hard доигрывают партии: ok")
 
 
+def check_log_levels() -> None:
+    """Журнал партии: уровень бота в строках ходов, шапка состава и история на всю партию."""
+    players = [
+        {"id": "a", "name": "Человек", "is_bot": False},
+        {"id": "b", "name": "Бот 1", "is_bot": True, "bot_level": "hard"},
+        {"id": "c", "name": "Бот 2", "is_bot": True, "bot_level": "normal"},
+    ]
+    g = DurakGame(players, num_rounds=2, seed=5)
+    # шапка состава с уровнями — первая строка журнала партии
+    assert g.game_log[0] == (
+        "За столом: Человек — человек; Бот 1 — бот, Хитрец; Бот 2 — бот, Обычный."
+    ), g.game_log[0]
+    assert g._who(0) == "Человек"
+    assert g._who(1) == "Бот 1 (Хитрец)"
+    assert g._who(2) == "Бот 2 (Обычный)"
+    steps = 0
+    while not g.finished and steps < 5000:
+        steps += 1
+        if g.phase == "first":
+            g.start_first_turn(); continue
+        if g.phase == "linger":
+            g.finish_linger(); continue
+        if g.phase == "break":
+            g.mark_ready(0)   # человек подтверждает следующий кон; боты уже готовы
+            continue
+        p = g.current
+        assert p is not None, g.phase
+        action = bot_choose(g, p, g.players[p].get("bot_level") or "normal")
+        g.apply(p, action)
+    assert g.finished
+    # ходы ботов подписаны уровнем
+    assert any("Бот 1 (Хитрец) заходит:" in line or "Бот 1 (Хитрец) бьёт" in line
+               or "Бот 1 (Хитрец) подкидывает" in line for line in g.game_log), g.game_log[:12]
+    assert any("Бот 2 (Обычный)" in line for line in g.game_log)
+    # журнал партии не стирается при переходе ко второму кону
+    assert any(line.startswith("За столом:") for line in g.game_log)
+    assert any("Кон 1." in line for line in g.game_log) and any("Кон 2." in line for line in g.game_log), g.game_log[-10:]
+    # весь журнал отдаётся клиенту
+    assert len(g.view(0)["game_log"]) == len(g.game_log)
+    # события смены управления местом и сложности
+    g.set_seat_state(0, False, "easy", stand_in=True)
+    assert g.game_log[-1] == "Человек отключился — за его место играет бот (Простак)."
+    g.set_seat_state(0, False, None, stand_in=False)
+    assert g.game_log[-1] == "Человек вернулся за стол — снова играет сам."
+    g.set_seat_state(1, True, "easy")
+    assert g.game_log[-1] == "Сложность Бот 1: Хитрец → Простак."
+    assert g._who(1) == "Бот 1 (Простак)"
+    # место, переведённое в бота, и обратно
+    g.set_seat_state(2, True, "hard")
+    assert g.game_log[-1] == "Сложность Бот 2: Обычный → Хитрец."
+    g.set_seat_state(2, False, None)
+    assert g.game_log[-1] == "Бот 2 снова играет сам (место человека)."
+    print("журнал партии: уровни ботов, шапка состава и история: ok")
+
+
 def main() -> int:
     print(f"правила сопоставления: {check_beats()} случаев ok")
     check_throw_priority()
@@ -817,6 +872,7 @@ def main() -> int:
     check_normal_throw()
     print("обычный подкидывает допустимые карты, некозыри без очков — первыми: ok")
     check_bot_levels()
+    check_log_levels()
     configs = [
         (2, 36, 1, 5, 2),
         (2, 52, 1, 5, 1),
