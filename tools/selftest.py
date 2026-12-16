@@ -643,7 +643,12 @@ def check_throw_modes() -> None:
 
 
 def check_hard_throw_no_points() -> None:
-    """«Хитрец» не подкидывает карты с очками и козыри, пока колода не пуста."""
+    """«Хитрец» рассматривает подкидывание любых допустимых карт (и с очками, и козырей).
+
+    Раньше он берёг очки и козыри при непустой колоде; замеры на выборках
+    показали, что сброс карты и шанс «напихнуть» Дураку выгоднее — бот
+    оценивает каждый вариант разыгрыванием кона.
+    """
     from server.ai import _hard_candidates
 
     def setup(deck_left: int, hand: list[dict], table_ranks: list[str]):
@@ -667,30 +672,122 @@ def check_hard_throw_no_points() -> None:
         g.passed = set()
         return g
 
-    # с колодой: десятка, туз и козырь в подкидывание не идут
-    g = setup(3, [{"suit": "c", "rank": "10", "id": "H10"},
-                  {"suit": "c", "rank": "A", "id": "HA"},
-                  {"suit": "d", "rank": "7", "id": "H7"},
-                  {"suit": "h", "rank": "6", "id": "H6"}], ["10", "A", "7", "6"])
-    cands = _hard_candidates(g, 2)
-    thrown = set()
-    for c in cands:
-        if c["type"] == "throw":
-            thrown.update(c["cards"])
-    assert thrown == {"H6"}, f"с колодой подкидывать можно только пустую 6h: {cands}"
-    assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
+    hand = [{"suit": "c", "rank": "10", "id": "H10"},
+            {"suit": "c", "rank": "A", "id": "HA"},
+            {"suit": "d", "rank": "7", "id": "H7"},
+            {"suit": "h", "rank": "6", "id": "H6"}]
+    # с колодой и без неё: доступны все карты на столе, пас остаётся
+    for deck_left in (3, 0):
+        g = setup(deck_left, hand, ["10", "A", "7", "6"])
+        cands = _hard_candidates(g, 2)
+        thrown = set()
+        for c in cands:
+            if c["type"] == "throw":
+                thrown.update(c["cards"])
+        assert {"H10", "HA", "H7", "H6"} <= thrown, \
+            f"колода={deck_left}: доступны все допустимые карты: {cands}"
+        assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
+        # одна карта — отдельный вариант, несколько — тоже
+        singles = [c for c in cands if c["type"] == "throw" and len(c["cards"]) == 1]
+        groups = [c for c in cands if c["type"] == "throw" and len(c["cards"]) > 1]
+        assert singles and groups, f"нужны и одиночные, и групповые варианты: {cands}"
 
-    # колода пуста: те же карты подкидывать можно
-    g = setup(0, [{"suit": "c", "rank": "10", "id": "H10"},
-                  {"suit": "c", "rank": "A", "id": "HA"},
-                  {"suit": "d", "rank": "7", "id": "H7"},
-                  {"suit": "h", "rank": "6", "id": "H6"}], ["10", "A", "7", "6"])
-    cands = _hard_candidates(g, 2)
-    thrown = set()
-    for c in cands:
-        if c["type"] == "throw":
-            thrown.update(c["cards"])
-    assert {"H10", "HA", "H7", "H6"} <= thrown, f"без колоды доступны все карты: {cands}"
+
+def check_known_cards() -> None:
+    """Карточный учёт: засветка при защите, забор карт, открытый козырь."""
+    g = DurakGame(
+        [{"id": "a", "name": "Атакующий", "is_bot": False},
+         {"id": "b", "name": "Защитник", "is_bot": False}],
+        num_rounds=2, seed=5, throw_mode="priority",
+    )
+    g.start_first_turn()
+    g.trump = "d"
+    g.deck = [{"suit": "h", "rank": "6", "id": "D1"}, {"suit": "h", "rank": "7", "id": "D2"}]
+    c7 = {"suit": "c", "rank": "7", "id": "C7"}
+    c7b = {"suit": "c", "rank": "7", "id": "C7b"}
+    s9 = {"suit": "s", "rank": "9", "id": "S9"}
+    d6 = {"suit": "d", "rank": "6", "id": "D6"}
+    g.hands[g.attacker] = [c7, c7b]
+    g.hands[g.defender] = [d6, s9]
+    g.known_hands = [{} for _ in range(g.n)]
+    g.limit = 2
+    # защитник бьёт 7c козырем (засветил) и берёт — все карты стола уходят
+    # к нему и становятся известны
+    g.apply(g.attacker, {"type": "attack", "cards": ["C7"]})
+    g.apply(g.defender, {"type": "defend", "attack": "C7", "card": "D6"})
+    # пока карты лежат на столе, на руке их ещё нет — учёт пуст
+    assert g.known_hands[g.defender] == {}, \
+        f"карты на столе ещё не на руке: {g.known_hands[g.defender]}"
+    assert g.known_hands[g.attacker] == {}, "атакующий карт не засвечивал"
+    # теперь защитник берёт карты: все карты стола уходят к нему и становятся известны
+    g.apply(g.attacker, {"type": "throw", "cards": ["C7b"]})
+    g.apply(g.defender, {"type": "take"})
+    known = dict(g.known_hands[g.defender])
+    assert known == {("c", "7"): 2, ("d", "6"): 1}, \
+        f"защитник забрал карты стола (7c, 6d, 7c): {known}"
+    # карта ушла с руки в игру — счётчик уменьшается
+    g2 = DurakGame([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], num_rounds=2, seed=6)
+    g2.start_first_turn()
+    g2.known_hands[0] = {("c", "9"): 1}
+    g2.hands[0] = [{"suit": "c", "rank": "9", "id": "C9"}]
+    g2._pull(0, "C9")
+    assert ("c", "9") not in g2.known_hands[0], "сыгранная карта перестаёт быть известной"
+    # если известных было две одинаковых — после одной сыгранной вторая остаётся
+    g2.hands[0] = [{"suit": "c", "rank": "9", "id": "C9a"}, {"suit": "c", "rank": "9", "id": "C9b"}]
+    g2.known_hands[0] = {("c", "9"): 2}
+    g2._pull(0, "C9a")
+    assert g2.known_hands[0].get(("c", "9")) == 1, "вторая 9c всё ещё известна"
+
+
+def check_sample_worlds_known() -> None:
+    """Сэмплированные раздачи учитывают открытые карты на руках."""
+    from server.ai import _sample_worlds, _known_hand_cards
+    g = DurakGame(
+        [{"id": f"p{i}", "name": f"Игрок {i}", "is_bot": True} for i in range(3)],
+        num_rounds=3, seed=11, throw_mode="priority",
+    )
+    g.start_first_turn()
+    checked = 0
+    guard = 0
+    while not g.finished and checked < 4 and guard < 3000:
+        guard += 1
+        if g.phase == "linger":
+            g.finish_linger(); continue
+        if g.phase == "first":
+            g.start_first_turn(); continue
+        if g.phase == "break":
+            for i in range(g.n): g.mark_ready(i)
+            continue
+        # выбираем «Хитреца» так, чтобы у кого-то из ДРУГИХ были открытые карты
+        for p in range(g.n):
+            if g.current != p:
+                continue
+            known_others = [q for q in range(g.n) if q != p and _known_hand_cards(g, q)]
+            if known_others and g.phase in ("attack", "defend", "throw"):
+                worlds = _sample_worlds(g, p, 10)
+                assert worlds, f"миры не построились (фаза {g.phase})"
+                for w in worlds:
+                    for q in known_others:
+                        have = [(c["suit"], c["rank"]) for c in w.hands[q]]
+                        for c in _known_hand_cards(g, q):
+                            assert (c["suit"], c["rank"]) in have, \
+                                f"известная карта {c} игрока {q} не у него в мире: {have}"
+                    ids = [c["id"] for h in w.hands for c in h] + [c["id"] for c in w.deck]
+                    assert len(ids) == len(set(ids)), f"дубли карт в мире: {ids}"
+                    assert [len(w.hands[q]) for q in range(w.n)] == [len(g.hands[q]) for q in range(g.n)], \
+                        "размеры рук должны сохраняться"
+                checked += 1
+                break
+        # обычный ход, чтобы продвинуть партию
+        from server.ai import bot_choose
+        p = g.current
+        act = bot_choose(g, p, "normal")
+        try:
+            g.apply(p, act)
+        except GameError:
+            from server.ai import _fallback_action
+            g.apply(p, _fallback_action(g, p))
+    assert checked >= 1, "не нашлось состояния с открытыми картами у других игроков"
 
 
 def check_normal_throw() -> None:
@@ -868,7 +965,11 @@ def main() -> int:
     check_bot_cover_first()
     print("бот оценивает покрытие всех карт до защиты: ok")
     check_hard_throw_no_points()
-    print("хитрец не подкидывает очки и козыри при непустой колоде: ok")
+    print("хитрец рассматривает подкидывание любых допустимых карт: ok")
+    check_known_cards()
+    print("карточный учёт: засветка, забор карт и уход карты с руки: ok")
+    check_sample_worlds_known()
+    print("сэмплирование раздач учитывает открытые карты на руках: ok")
     check_normal_throw()
     print("обычный подкидывает допустимые карты, некозыри без очков — первыми: ok")
     check_bot_levels()

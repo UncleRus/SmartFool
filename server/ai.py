@@ -276,13 +276,20 @@ def _hard_candidates(game: DurakGame, p: int) -> list[dict]:
             by.setdefault(c["rank"], []).append(c)
         ranks = sorted(by, key=lambda r: _attack_key(game, by[r]))
         out: list[dict] = []
+        # по одной карте каждого достоинства (все четыре масти — разные
+        # последствия) и все копии достоинства разом
+        seen: set[tuple[str, str]] = set()
         for rank in ranks:
             cards = sorted(by[rank], key=lambda c: _is_trump(game, c))
             lim = min(game.limit, len(cards))
             if lim <= 0:
                 continue
-            # по одной и все копии разом
-            out.append({"type": "attack", "cards": [cards[0]["id"]]})
+            for c in cards:
+                key = (c["suit"], c["rank"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"type": "attack", "cards": [c["id"]]})
             if lim > 1:
                 out.append({"type": "attack", "cards": [c["id"] for c in cards[:lim]]})
         return out
@@ -294,11 +301,13 @@ def _hard_candidates(game: DurakGame, p: int) -> list[dict]:
         # картами. Если нельзя — сразу забираем и не засвечиваем карты.
         # Если можно — берём только те покрытия, после которых оставшиеся
         # открытые карты всё ещё можно покрыть: решение «крыть» не должно
-        # превращаться в «крыл половину и взял».
+        # превращаться в «крыл половину и взял». Забор карт — тоже кандидат:
+        # иногда выгоднее взять и оставить себе козыри.
         plan = _cover_plan(game, hand, uncovered,
                            lambda a, c: _defend_cost(game, a, c))
         if plan is None:
             return [{"type": "take"}]
+        out.append({"type": "take"})
         for a in uncovered:
             rest = [x for x in uncovered if x["id"] != a["id"]]
             beaters = [c for c in hand if card_beats(a, c, game.trump)]
@@ -314,7 +323,7 @@ def _hard_candidates(game: DurakGame, p: int) -> list[dict]:
                 uniq.append(c)
             for c in uniq[:3]:
                 out.append({"type": "defend", "attack": a["id"], "card": c["id"]})
-        if not out:
+        if len(out) == 1:
             # страховка: план есть, но ни одно покрытие не прошло проверку
             attack_id, card_id = plan[0]
             out.append({"type": "defend", "attack": attack_id, "card": card_id})
@@ -325,33 +334,49 @@ def _hard_candidates(game: DurakGame, p: int) -> list[dict]:
         if max_add <= 0:
             return out
         allowed = game.table_ranks()
-        # Пока колода не пуста, подкинутая карта с очками или козырь — подарок
-        # отбившемуся: она уходит в его биту (правила, VIII–IX). Сбрасываем
-        # только «пустые» некозыри. Без колоды (эндшпиль) можно подкидывать
-        # любые карты — тогда очки на руке помогают «напихивать» Дураку.
-        deck_phase = bool(game.deck)
-        by: dict[str, list[dict]] = {}
-        for c in game.hands[p]:
-            if c["rank"] not in allowed:
+        cands = [c for c in game.hands[p] if c["rank"] in allowed]
+        if not cands:
+            return out
+        # Подкидывать можно и карты с очками, и козыри: раньше «Хитрец» их
+        # берёг, но разыгрывание вариантов показывает, что сброс карты из
+        # руки (и шанс «напихнуть» Дураку) перевешивает. Оцениваем каждый
+        # вариант отдельно: по одной карте каждого вида и все разом.
+        seen: set[tuple[str, str]] = set()
+        for c in sorted(cands, key=lambda c: (_is_trump(game, c), card_points(c), rank_strength(c["rank"]))):
+            key = (c["suit"], c["rank"])
+            if key in seen:
                 continue
-            if deck_phase and (card_points(c) > 0 or _is_trump(game, c)):
-                continue
-            by.setdefault(c["rank"], []).append(c)
-        for rank in sorted(by, key=rank_strength):
-            cards = sorted(by[rank], key=lambda c: (_is_trump(game, c), card_points(c), rank_strength(c["rank"])))
-            lim = min(max_add, len(cards))
-            out.append({"type": "throw", "cards": [cards[0]["id"]]})
-            if lim > 1:
-                out.append({"type": "throw", "cards": [c["id"] for c in cards[:lim]]})
+            seen.add(key)
+            out.append({"type": "throw", "cards": [c["id"]]})
+        if len(cands) > 1:
+            out.append({"type": "throw", "cards": [c["id"] for c in cands[:max_add]]})
         return out
     return []
 
 
-def _sample_worlds(game: DurakGame, p: int, count: int) -> list[DurakGame]:
-    """Несколько правдоподобных раздач скрытых карт (детерминизация)."""
-    rng = random.Random()
+def _known_hand_cards(game: DurakGame, q: int) -> list[dict]:
+    """Карты, которые, по учёту движка, точно лежат на руке у ``q``."""
+    kh = getattr(game, "known_hands", None)
+    if not kh or not 0 <= q < len(kh):
+        return []
+    out: list[dict] = []
+    for (suit, rank), n in sorted(kh[q].items()):
+        for i in range(n):
+            # id нужен, чтобы карта участвовала в разыгрывании мира как обычная
+            out.append({"suit": suit, "rank": rank, "id": f"known-{q}-{suit}{rank}-{i}"})
+    return out
+
+
+def _unseen_pool(game: DurakGame, p: int) -> tuple[list[dict], dict | None]:
+    """Карты, место которых неизвестно: всё, что не открыто на руках и не вышло.
+
+    Возвращает (пул, открытый козырь-внизу-колоды-или-None). Учитывает
+    открытые карты на руках у всех мест (``game.known_hands``).
+    """
     all_cards = build_deck(game.deck_size, game.num_decks)
-    known: set[str] = {c["id"] for c in game.hands[p]}
+    known: set[str] = set()
+    for c in game.hands[p]:
+        known.add(c["id"])
     for slot in game.table:
         known.add(slot["attack"]["id"])
         if slot.get("defense"):
@@ -359,29 +384,76 @@ def _sample_worlds(game: DurakGame, p: int, count: int) -> list[DurakGame]:
     for pile in game.bity:
         for c in pile:
             known.add(c["id"])
-    unseen = [c for c in all_cards if c["id"] not in known]
-    count_by_player = {q: len(game.hands[q]) for q in range(game.n) if q != p}
+    # открытые карты на руках у других: убираем из пула по масти/достоинству
+    known_keys: dict[tuple[str, str], int] = {}
+    for q in range(game.n):
+        if q == p:
+            continue
+        for c in _known_hand_cards(game, q):
+            k = (c["suit"], c["rank"])
+            known_keys[k] = known_keys.get(k, 0) + 1
+    # открытый козырь в колоде (внизу) — тоже известен
     deck_count = len(game.deck)
     bottom: dict | None = None
     if deck_count > 0 and game.trump_card is not None:
-        # открытый козырь лежит внизу колоды и добирается последним
-        bottom = next((c for c in unseen if c["id"] == game.trump_card["id"]), None)
-    pool_all = [c for c in unseen if bottom is None or c["id"] != bottom["id"]]
-    need = sum(count_by_player.values()) + deck_count - (1 if bottom is not None else 0)
-    if need != len(pool_all) or need < 0:
+        bottom = next((c for c in all_cards
+                       if c["id"] == game.trump_card["id"] and c["id"] not in known), None)
+    pool: list[dict] = []
+    taken: dict[tuple[str, str], int] = {}
+    for c in all_cards:
+        if c["id"] in known:
+            continue
+        if bottom is not None and c["id"] == bottom["id"]:
+            # открытый козырь внизу колоды не может быть «известной картой на руке»
+            continue
+        k = (c["suit"], c["rank"])
+        # этот экземпляр может быть одним из «известных» на руках
+        if taken.get(k, 0) < known_keys.get(k, 0):
+            taken[k] = taken.get(k, 0) + 1
+            continue
+        pool.append(c)
+    if bottom is not None:
+        pool = [c for c in pool if c["id"] != bottom["id"]]
+    return pool, bottom
+
+
+def _sample_worlds(game: DurakGame, p: int, count: int) -> list[DurakGame]:
+    """Несколько правдоподобных раздач скрытых карт (детерминация).
+
+    Открытые карты (``known_hands``: засвеченные в защите и взятые со стола,
+    показанный младший козырь, открытый козырь из колоды) кладутся на руку
+    тому, кто их засветил; остальные карты случайно раскладываются по рукам
+    и колоде в соответствии с числом карт.
+    """
+    rng = random.Random()
+    pool, bottom = _unseen_pool(game, p)
+    deck_count = len(game.deck)
+    count_by_player = {q: len(game.hands[q]) for q in range(game.n) if q != p}
+    known_by_player = {q: _known_hand_cards(game, q) for q in count_by_player}
+    deck_n = deck_count - (1 if bottom is not None else 0)
+    # известные карты уже лежат на руках (они не в пуле) — в пуле остаются
+    # только неизвестные доборы и колода
+    unknown_slots = sum(max(0, count_by_player[q] - len(known_by_player[q]))
+                        for q in count_by_player)
+    need = unknown_slots + deck_n
+    if need != len(pool) or need < 0:
         return []
     worlds: list[DurakGame] = []
     for _ in range(count):
-        pool = list(pool_all)
+        pool = list(pool)
         rng.shuffle(pool)
-        deck_n = deck_count - (1 if bottom is not None else 0)
         w = copy.deepcopy(game)
         w.deck = pool[:deck_n] + ([bottom] if bottom is not None else [])
         rest = pool[deck_n:]
         pos = 0
         for q, cnt in count_by_player.items():
-            w.hands[q] = rest[pos: pos + cnt]
-            pos += cnt
+            kn = known_by_player[q]
+            hand = [dict(c) for c in kn[:cnt]]
+            # добравшиеся карты из пула — в случайном порядке
+            add = cnt - len(hand)
+            hand.extend(rest[pos: pos + add])
+            pos += add
+            w.hands[q] = hand
         worlds.append(w)
     return worlds
 

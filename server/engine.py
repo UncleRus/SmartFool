@@ -240,8 +240,61 @@ class DurakGame:
     def _pull(self, p: int, cid: str) -> dict:
         for i, c in enumerate(self.hands[p]):
             if c["id"] == cid:
-                return self.hands[p].pop(i)
+                card = self.hands[p].pop(i)
+                self._know_sync_after_play(p, card)
+                return card
         raise GameError("Такой карты нет на руке")
+
+    # ------------------------------------------------------------------ #
+    # открытые карты на руках (карточный учёт для ботов)
+    # ------------------------------------------------------------------ #
+    # known_hands[p] — счётчик {масть: {достоинство: n}} карт, которые
+    # доподлинно лежат на руке у p и это видели все:
+    #   * открытый младший козырь (первый ход / после ничьей);
+    #   * защитник засветил карты на столе и не отбился — забрал их в руку;
+    #   * из колоды пришла открытая козырная карта (она лежала внизу).
+    # Когда карта уходит с руки в игру, счётчик уменьшается, но не ниже
+    # реального остатка: если у игрока было два одинаковых 6♠ (одна известная,
+    # другая нет) и он походил одной, наблюдатель всё ещё знает, что вторая
+    # 6♠ у него.
+    def _known_init(self) -> None:
+        self.known_hands: list[dict[tuple[str, str], int]] = [{} for _ in range(self.n)]
+
+    def _know_add(self, p: int, cards: list[dict]) -> None:
+        kh = getattr(self, "known_hands", None)
+        if kh is None or not 0 <= p < len(kh):
+            return
+        d = kh[p]
+        for c in cards:
+            key = (c["suit"], c["rank"])
+            d[key] = d.get(key, 0) + 1
+
+    def _know_sync_after_play(self, p: int, card: dict) -> None:
+        """Карта ``p`` ушла с руки: знать её больше нельзя, если таких не осталось."""
+        kh = getattr(self, "known_hands", None)
+        if kh is None or not 0 <= p < len(kh):
+            return
+        key = (card["suit"], card["rank"])
+        d = kh[p]
+        have = d.get(key, 0)
+        if have <= 0:
+            return
+        left = sum(1 for c in self.hands[p] if (c["suit"], c["rank"]) == key)
+        if have > left:
+            if left:
+                d[key] = left
+            else:
+                del d[key]
+
+    def known_cards(self, p: int) -> list[dict]:
+        """Известные карты на руке у ``p`` (для тестов и отладки)."""
+        kh = getattr(self, "known_hands", None)
+        if kh is None or not 0 <= p < len(kh):
+            return []
+        out: list[dict] = []
+        for (suit, rank), n in kh[p].items():
+            out.extend({"suit": suit, "rank": rank} for _ in range(n))
+        return out
 
     @property
     def current(self) -> int | None:
@@ -288,6 +341,7 @@ class DurakGame:
         self.ready = set()
         self.break_started = 0.0
         self.hands: list[list[dict]] = [[] for _ in range(self.n)]
+        self._known_init()
         self.bity: list[list[dict]] = [[] for _ in range(self.n)]
         self.table: list[dict] = []
         self.in_kon = [True] * self.n
@@ -343,6 +397,14 @@ class DurakGame:
         self.last_thrower = None
         # кто последним забрал карты со стола: подсветка места «взял и пропустил»
         self.last_took = None
+        # Открытые карты на руках: младший козырь (его показывают всем, если
+        # объявлен первый ход), и последняя карта колоды, если она ушла на руку
+        # при раздаче (колода кончилась раньше, чем раздали по 6).
+        if self.first_card is not None:
+            self._know_add(self.attacker, [self.first_card])
+        if self.trump_owner is not None and self.trump_card is not None:
+            self._know_add(self.trump_owner, [self.trump_card])
+
         # в первом коне право первого хода определяет младший козырь:
         # карту показываем всем и ждём подтверждения игроков
         announce = self.first_card is not None
@@ -645,6 +707,9 @@ class DurakGame:
             self._log(f"{self._who(self.defender)} отбился.")
         else:
             self.hands[self.defender].extend(cards)
+            # защитник засветил эти карты на столе и забрал их — теперь
+            # всем известно, что они у него на руке
+            self._know_add(self.defender, cards)
             self._log(f"{self._who(self.defender)} забирает карты со стола.")
         self.table = []
 
@@ -692,7 +757,11 @@ class DurakGame:
         for p in order:
             got = 0
             while len(self.hands[p]) < 6 and self.deck:
-                self.hands[p].append(self.deck.pop(0))
+                c = self.deck.pop(0)
+                self.hands[p].append(c)
+                # открытый козырь (лежал внизу колоды) пришёл на руку — его все видели
+                if self.trump_card is not None and c["id"] == self.trump_card["id"]:
+                    self._know_add(p, [c])
                 got += 1
             if got:
                 taken.append({"player": p, "count": got})
