@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from server.cards import beats, rank_strength
-from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS, PHASE_THROW
+from server.engine import DurakGame, GameError, DECK_TOTAL_POINTS, PHASE_ATTACK, PHASE_THROW
 from server.ai import bot_choose
 
 
@@ -643,13 +643,12 @@ def check_throw_modes() -> None:
 
 
 def check_hard_throw_no_points() -> None:
-    """«Хитрец» рассматривает подкидывание любых допустимых карт (и с очками, и козырей).
+    """«Хитрец»: в дебюте не подкидывает очки и козыри, в эндшпиле — можно всё.
 
-    Раньше он берёг очки и козыри при непустой колоде; замеры на выборках
-    показали, что сброс карты и шанс «напихнуть» Дураку выгоднее — бот
-    оценивает каждый вариант разыгрыванием кона.
+    Пока в колоде больше DEBUT_DECK карт, доступны только «пустые» некозыри
+    (если они есть); после опустошения колоды — все допустимые карты.
     """
-    from server.ai import _hard_candidates
+    from server.ai import DEBUT_DECK, _hard_candidates
 
     def setup(deck_left: int, hand: list[dict], table_ranks: list[str]):
         g = DurakGame(
@@ -676,21 +675,79 @@ def check_hard_throw_no_points() -> None:
             {"suit": "c", "rank": "A", "id": "HA"},
             {"suit": "d", "rank": "7", "id": "H7"},
             {"suit": "h", "rank": "6", "id": "H6"}]
-    # с колодой и без неё: доступны все карты на столе, пас остаётся
-    for deck_left in (3, 0):
-        g = setup(deck_left, hand, ["10", "A", "7", "6"])
+    all_cards = ["10", "A", "7", "6"]
+
+    # дебют: колода больше порога — только «пустые» некозыри (H6)
+    g = setup(DEBUT_DECK + 2, hand, all_cards)
+    cands = _hard_candidates(g, 2)
+    thrown = {cid for c in cands if c["type"] == "throw" for cid in c["cards"]}
+    assert thrown == {"H6"}, f"в дебюте подкидываются только пустые некозыри: {cands}"
+    assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
+
+    # если «пустых» нет — пас
+    g = setup(DEBUT_DECK + 2, [c for c in hand if c["id"] != "H6"], all_cards)
+    cands = _hard_candidates(g, 2)
+    assert all(c["type"] == "pass" for c in cands), f"в дебюте без пустых — пас: {cands}"
+
+    # эндшпиль: колода пуста — доступны все карты, пас и групповые варианты
+    for deck_left in (DEBUT_DECK, 0):
+        g = setup(deck_left, hand, all_cards)
         cands = _hard_candidates(g, 2)
-        thrown = set()
-        for c in cands:
-            if c["type"] == "throw":
-                thrown.update(c["cards"])
+        thrown = {cid for c in cands if c["type"] == "throw" for cid in c["cards"]}
         assert {"H10", "HA", "H7", "H6"} <= thrown, \
             f"колода={deck_left}: доступны все допустимые карты: {cands}"
         assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
-        # одна карта — отдельный вариант, несколько — тоже
         singles = [c for c in cands if c["type"] == "throw" and len(c["cards"]) == 1]
         groups = [c for c in cands if c["type"] == "throw" and len(c["cards"]) > 1]
         assert singles and groups, f"нужны и одиночные, и групповые варианты: {cands}"
+
+
+def check_hard_attack_debut() -> None:
+    """«Хитрец» в дебюте заходит только «безопасными» достоинствами.
+
+    Если на руке есть некозыри без очков, кандидаты захода строятся только по
+    ним; когда колода опустела — снова доступны все карты.
+    """
+    from server.ai import DEBUT_DECK, _hard_candidates
+
+    def setup(deck_left: int, hand: list[dict]):
+        g = DurakGame(
+            [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(3)],
+            num_rounds=2, seed=5,
+        )
+        g.start_first_turn()
+        g.trump = "d"
+        g.deck = [{"suit": "h", "rank": "6", "id": f"X{i}"} for i in range(deck_left)]
+        g.hands[g.attacker] = list(hand)
+        g.hands[g.defender] = [{"suit": "h", "rank": "9", "id": "H9"}]
+        g.hands[2] = [{"suit": "h", "rank": "8", "id": "H8"}]
+        g.phase = PHASE_ATTACK
+        return g
+
+    hand = [{"suit": "s", "rank": "10", "id": "H10"},
+            {"suit": "h", "rank": "A", "id": "HA"},
+            {"suit": "d", "rank": "7", "id": "H7"},
+            {"suit": "c", "rank": "6", "id": "H6"},
+            {"suit": "h", "rank": "6", "id": "H6h"}]
+
+    g = setup(DEBUT_DECK + 2, hand)
+    g.attacker = 0
+    cands = _hard_candidates(g, 0)
+    ranks = {next(c["rank"] for c in hand if c["id"] == act["cards"][0]) for act in cands}
+    assert ranks == {"6"}, f"в дебюте заход только безопасным достоинством: {ranks}"
+
+    # только дорогие карты — кандидаты не пусты (заходим тем, что есть)
+    g = setup(DEBUT_DECK + 2, [c for c in hand if c["rank"] != "6"])
+    g.attacker = 0
+    cands = _hard_candidates(g, 0)
+    assert cands, "без безопасных достоинств бот всё равно должен иметь ход"
+
+    # эндшпиль: колода пуста — доступны все достоинства
+    g = setup(0, hand)
+    g.attacker = 0
+    cands = _hard_candidates(g, 0)
+    ranks = {next(c["rank"] for c in hand if c["id"] == act["cards"][0]) for act in cands}
+    assert ranks == {"10", "A", "7", "6"}, f"в эндшпиле доступны все достоинства: {ranks}"
 
 
 def check_known_cards() -> None:
@@ -791,34 +848,49 @@ def check_sample_worlds_known() -> None:
 
 
 def check_normal_throw() -> None:
-    """«Обычный» подкидывает допустимые карты, а не только «пустые» некозыри.
+    """«Обычный» подкидывает безопасные карты в дебюте и любые — в эндшпиле.
 
     Ошибка: бот-«Обычный» пасовал, хотя мог подкинуть, — копил руку и
-    проигрывал даже «Простаку».
+    проигрывал даже «Простаку». Теперь он подкидывает допустимые карты, но
+    пока колода не опустела, не отдаёт в биту очки и козыри, если есть
+    «пустые» некозыри.
     """
-    from server.ai import _normal_choose, _uncovered
+    from server.ai import DEBUT_DECK, _normal_choose, _uncovered
     g = DurakGame(
         [{"id": f"p{i}", "name": f"Игрок {i}"} for i in range(3)],
         num_rounds=2, seed=5, throw_mode="priority",
     )
     g.start_first_turn()
     g.trump = "d"
-    g.deck = [{"suit": "h", "rank": "6", "id": "X1"}]
+    g.deck = [{"suit": "h", "rank": "6", "id": f"X{i}"} for i in range(DEBUT_DECK + 1)]
     g.hands[g.attacker] = []
     g.hands[g.defender] = [{"suit": "h", "rank": "9", "id": "H9"}]
     g.hands[2] = [{"suit": "d", "rank": "7", "id": "DS7"},
                   {"suit": "c", "rank": "8", "id": "C8"},
+                  {"suit": "c", "rank": "10", "id": "C10"},
                   {"suit": "h", "rank": "6", "id": "H6"}]
     g.table = [{"attack": {"suit": "c", "rank": "8", "id": "T8"}, "defense": None},
                {"attack": {"suit": "c", "rank": "7", "id": "T7"}, "defense": None}]
-    g.limit = 4
+    g.limit = 6
     g.phase = PHASE_THROW
     g.throw_order = [2]
     g.throw_pos = 0
     g.passed = set()
+    # дебют: козырь и десятка остаются в руке, подкидываются только пустые некозыри
+    act = _normal_choose(g, 2)
+    assert act["type"] == "throw", f"обычный должен подкидывать: {act}"
+    assert act["cards"] == ["C8"], f"в дебюте только некозырь без очков: {act['cards']}"
+    # эндшпиль: колода пуста — можно всё, сначала некозыри без очков и младшие
+    g.deck = []
     act = _normal_choose(g, 2)
     assert act["type"] == "throw", f"обычный должен подкидывать: {act}"
     assert act["cards"] == ["C8", "DS7"], f"сначала некозырь без очков, затем козырь: {act['cards']}"
+    # в дебюте без пустых карт — пас
+    g.deck = [{"suit": "h", "rank": "6", "id": f"X{i}"} for i in range(DEBUT_DECK + 1)]
+    g.hands[2] = [{"suit": "d", "rank": "7", "id": "DS7"},
+                  {"suit": "c", "rank": "10", "id": "C10"}]
+    act = _normal_choose(g, 2)
+    assert act["type"] == "pass", f"в дебюте без пустых карт — пас: {act}"
 
 
 def check_bot_cover_first() -> None:
@@ -965,13 +1037,14 @@ def main() -> int:
     check_bot_cover_first()
     print("бот оценивает покрытие всех карт до защиты: ok")
     check_hard_throw_no_points()
-    print("хитрец рассматривает подкидывание любых допустимых карт: ok")
+    print("хитрец не подкидывает очки и козыри в дебюте: ok")
     check_known_cards()
     print("карточный учёт: засветка, забор карт и уход карты с руки: ok")
     check_sample_worlds_known()
     print("сэмплирование раздач учитывает открытые карты на руках: ok")
     check_normal_throw()
-    print("обычный подкидывает допустимые карты, некозыри без очков — первыми: ok")
+    check_hard_attack_debut()
+    print("обычный: в дебюте только пустые некозыри, в эндшпиле — все: ok")
     check_bot_levels()
     check_log_levels()
     configs = [
