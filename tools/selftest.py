@@ -70,7 +70,8 @@ def check_throw_priority() -> None:
         [{"id": "0", "name": "Человек", "is_bot": False},
          {"id": "1", "name": "Защитник", "is_bot": True},
          {"id": "2", "name": "Бот 2", "is_bot": True}],
-        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=11)
+        deck_size=36, num_decks=1, num_rounds=1, multiplier=2, price=1.0, seed=11,
+        throw_mode="circle")
     g.trump = "c"
     g.trump_card = find("c", "7")
     g.attacker, g.defender = 0, 1
@@ -555,6 +556,16 @@ def check_draw_report() -> None:
     assert g.view(1)["draw_seq"] == seq
 
 
+def check_defaults() -> None:
+    """Настройки партии по умолчанию: приоритет заходящего и цена очка 10."""
+    from server.rooms import DEFAULT_SETTINGS
+    assert DEFAULT_SETTINGS["throw_mode"] == "priority", DEFAULT_SETTINGS
+    assert DEFAULT_SETTINGS["price"] == 10.0, DEFAULT_SETTINGS
+    g = DurakGame([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}], seed=1)
+    assert g.throw_mode == "priority", g.throw_mode
+    assert g.price == 10.0, g.price
+
+
 def check_throw_modes() -> None:
     """Режим подкидывания: по кругу или с приоритетом заходящего."""
     def setup(mode: str):
@@ -955,6 +966,31 @@ def check_bot_cover_first() -> None:
     act2 = bot_choose(g, dfn, "normal")
     assert act2["type"] == "defend", f"после первой карты должен крыть вторую: {act2}"
 
+    # «Хитрец» не должен бросать покрытие на середине (жалоба m12952):
+    # заход двумя картами, у защитника есть чем покрыть обе — среди
+    # кандидатов нет «взять», и после первого покрытия он покрывает вторую
+    g, atk, dfn = setup()
+    g.hands[atk] = [{"suit": "s", "rank": "8", "id": "B8"},
+                    {"suit": "c", "rank": "8", "id": "B8c"},
+                    {"suit": "h", "rank": "6", "id": "B6"}]
+    g.hands[dfn] = [{"suit": "s", "rank": "9", "id": "K9"},
+                    {"suit": "c", "rank": "9", "id": "K9c"},
+                    {"suit": "d", "rank": "6", "id": "K6"},
+                    {"suit": "s", "rank": "A", "id": "KA"}]
+    g.apply(atk, {"type": "attack", "cards": ["B8", "B8c"]})
+    cands = _hard_candidates(g, dfn)
+    assert all(c["type"] != "take" for c in cands), \
+        f"hard: не должен выбирать «взять», когда может покрыть всё: {cands}"
+    assert any(c["type"] == "defend" for c in cands), f"hard: нет покрытия: {cands}"
+    for _ in range(2):
+        if g.phase != "defend":
+            break
+        act = bot_choose(g, dfn, "hard")
+        assert act["type"] == "defend", f"hard: бросил покрывать: {act}"
+        g.apply(dfn, act)
+    assert g.phase != "defend" or g.current != dfn, "hard: ход всё ещё у защитника"
+    assert all(s["defense"] for s in g.table), f"hard: не покрыл все карты: {g.table}"
+
 
 def check_bot_levels() -> None:
     """Уровни ботов: все три доигрывают партии без зависаний и дают разную игру."""
@@ -1035,6 +1071,8 @@ def main() -> int:
     print("предел в восемь игроков: ok")
     check_took_mark()
     print("метка «взял карты»: ok")
+    check_defaults()
+    print("настройки по умолчанию: приоритет заходящего, цена 10: ok")
     check_throw_modes()
     print("режимы подкидывания: ok")
     check_draw_report()

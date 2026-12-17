@@ -261,7 +261,8 @@ function applyState(msg) {
   }
       /* выбор карт живёт только пока я сам хожу или подкидываю: после паса,
          отбоя и чужого хода выбранные карты сбрасываются */
-      if (!(state.current === state.you && (state.phase === "attack" || state.phase === "throw"))) sel.clear();
+      if (!(state.current === state.you &&
+            (state.phase === "attack" || state.phase === "throw" || state.phase === "defend"))) sel.clear();
       /* выброшенные карты не должны оставаться в выборе: после каждой отбитой
          ход подкидывания возвращается, а карта из руки уже ушла */
       if (sel.size) {
@@ -606,7 +607,9 @@ function cardMetrics() {
   } else if (W >= 700) {
     GEO.cw = Math.round(Math.min(104, Math.max(72, W * 0.079)));
   } else {
-    GEO.cw = Math.round(Math.min(64, Math.max(44, W * 0.138)));
+    /* на узком телефоне карта компактнее: место уходит зазорам между картами
+       в руке, чтобы по ним было легче попадать пальцем */
+    GEO.cw = Math.round(Math.min(64, Math.max(38, W * 0.115)));
   }
   /* низкий экран (планшет боком): карта упирается в высоту, иначе не хватает
      места ни столу, ни местам игроков */
@@ -1094,15 +1097,20 @@ function renderScene() {
 
   /* рука: карты стоят вплотную, при нехватке места наезжают друг на друга */
   const list = state.hand.slice().sort(handCompare);
-  const pileW0 = Math.round(GEO.ch * 0.62);
-  const pileH0 = Math.round(GEO.ch * 0.86);
+  /* на узком телефоне колода компактнее: освободившееся место уходит зазорам
+     между картами в руке, чтобы по ним было легче попадать пальцем */
+  const narrow = GEO.touch && !GEO.sideActions && GEO.w < 460;
+  const pileW0 = Math.round(GEO.ch * (narrow ? 0.45 : 0.62));
+  const pileH0 = Math.round(GEO.ch * (narrow ? 0.72 : 0.86));
   const sideW0 = GEO.sideActions ? Math.min(170, Math.round(GEO.w * 0.24)) : 0;
   /* козырь лежит боком под колодой и выглядывает влево на половину высоты карты */
-  const overhang = Math.round(GEO.ch * 0.5);
+  const overhang = Math.round(GEO.ch * (narrow ? 0.36 : 0.5));
   /* справа от кнопок действий колода не жмётся: в ландшафте там колонка кнопок */
   const deckX0 = GEO.w - sideW0 - pileW0 - (GEO.sideActions ? 34 : 10);
   const avail = Math.max(GEO.cw, deckX0 - overhang - GEO.gap * 2 - 8);
-  const step = list.length > 1 ? Math.min(GEO.cw + 5, (avail - GEO.cw) / (list.length - 1)) : 0;
+  /* зазор между картами: на узком телефоне он шире (легче попасть пальцем) */
+  const handGapMax = (GEO.touch && GEO.w < 460) ? 9 : 5;
+  const step = list.length > 1 ? Math.min(GEO.cw + handGapMax, (avail - GEO.cw) / (list.length - 1)) : 0;
   const total = GEO.cw + step * Math.max(0, list.length - 1);
   const x0 = (avail - total) / 2;
   const handY = GEO.ringH + GEO.gap + GEO.statusH + GEO.gap + GEO.labelH;
@@ -1279,24 +1287,72 @@ function allowedSelectRanks() {
   return new Set();
 }
 
-function onHandClick(card, playable) {
+function sendAttack() {
+  if (!sel.size) return;
+  send({ type: "action", action: { type: "attack", cards: [...sel] } });
+  setStatus("Ход отправлен");
+  sel.clear();
+  renderScene(); renderActions();
+}
+
+function sendThrow() {
+  if (!sel.size) return;
+  send({ type: "action", action: { type: "throw", cards: [...sel] } });
+  setStatus("Карты подкинуты");
+  sel.clear();
+  renderScene(); renderActions();
+}
+
+/* Выбранная карта для защиты: одна карта из выбора, которая бьёт выбранную
+   карту захода. Если выбор пуст или карта не бьёт — null. */
+function selectedDefense() {
+  const t = currentTarget();
+  if (!t || state.phase !== "defend") return null;
+  const opt = (state.legal.defend.options || []).find((o) => o.attack === t);
+  if (!opt) return null;
+  for (const id of sel) {
+    if (opt.cards.includes(id)) return { attack: t, card: id };
+  }
+  return null;
+}
+
+function sendDefend() {
+  const d = selectedDefense();
+  if (!d) return;
+  send({ type: "action", action: { type: "defend", attack: d.attack, card: d.card } });
+  target = null; sel.clear();
+  setStatus("Отбито");
+  renderScene(); renderActions();
+}
+
+function onHandClick(card) {
   const myTurn = state.current === state.you;
   if (!myTurn) return;
   if (state.phase === "defend") {
     const t = currentTarget();
     if (!t) { setStatus("Сначала выберите карту захода на столе"); return; }
     const opt = (state.legal.defend.options || []).find((o) => o.attack === t);
-    if (!opt || !opt.cards.includes(card.id)) { setStatus("Эта карта не бьёт выбранную"); return; }
-    send({ type: "action", action: { type: "defend", attack: t, card: card.id } });
-    target = null; sel.clear();
+    if (!opt || !opt.cards.includes(card.id)) {
+      /* карта не бьёт выбранную: выбор не трогаем, только подсказываем */
+      setStatus("Эта карта не бьёт выбранную");
+      return;
+    }
+    /* один тап — один выбор: повторный тап по выбранной карте снимает выбор */
+    if (sel.has(card.id)) { sel.clear(); setStatus(""); }
+    else { sel.clear(); sel.add(card.id); setStatus("Нажмите «Покрыть», чтобы отбить этой картой"); }
+    renderScene(); renderActions();
     return;
   }
-  if (!playable) return;
+  if (state.phase !== "attack" && state.phase !== "throw") return;
+  const allowedRanks = allowedSelectRanks();
+  if (!allowedRanks.has(card.rank)) return;
   const max = state.phase === "attack" ? state.legal.attack.max : state.legal.throw.max;
-  if (sel.has(card.id)) { sel.delete(card.id); }
-  else {
+  if (sel.has(card.id)) {
+    sel.delete(card.id);
+    setStatus("");
+  } else {
     if (sel.size >= max) { setStatus(`Можно выложить не больше ${max} карт`); return; }
-    /* один достоинство — только у захода; при подкидывании карты могут быть
+    /* одно достоинство — только у захода; при подкидывании карты могут быть
        разных достоинств, если каждое есть на столе (кодекс, V.5) */
     if (state.phase === "attack") selectedRankCheck(card);
     sel.add(card.id);
@@ -1318,22 +1374,15 @@ function renderActions() {
   if (!myTurn || state.finished) return;
 
   if (state.phase === "attack") {
-    box.appendChild(btn(sel.size ? `Сходить (${sel.size})` : "Сходить", () => {
-      if (!sel.size) return;
-      send({ type: "action", action: { type: "attack", cards: [...sel] } });
-      sel.clear();
-    }, !sel.size, "primary"));
+    box.appendChild(btn(sel.size ? `Сходить (${sel.size})` : "Сходить", sendAttack, !sel.size, "primary"));
   } else if (state.phase === "defend") {
+    box.appendChild(btn("Покрыть", sendDefend, !selectedDefense(), "primary"));
     box.appendChild(btn("Забрать карты", () => {
       target = null; sel.clear();
       send({ type: "action", action: { type: "take" } });
     }));
   } else if (state.phase === "throw") {
-    box.appendChild(btn(sel.size ? `Подкинуть (${sel.size})` : "Подкинуть", () => {
-      if (!sel.size) return;
-      send({ type: "action", action: { type: "throw", cards: [...sel] } });
-      sel.clear();
-    }, !sel.size, "primary"));
+    box.appendChild(btn(sel.size ? `Подкинуть (${sel.size})` : "Подкинуть", sendThrow, !sel.size, "primary"));
     box.appendChild(btn("Пас", () => {
       sel.clear();
       send({ type: "action", action: { type: "pass" } });

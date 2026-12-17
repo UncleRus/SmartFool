@@ -77,7 +77,7 @@ with connect("http://127.0.0.1:8000") as host:
         "name": "А" * 100000,           # FIND-007: длинное имя
         "room_name": "И" * 100000,      # FIND-007: длинное название
         "settings": {"deck_size": 36, "num_decks": 1, "num_rounds": 2,
-                     "multiplier": 2, "price": 1.0, "bot_delay": 0},
+                     "multiplier": 2, "bot_delay": 0},
     })
     welcome = until(host, "welcome")
     room_id = welcome["room"]
@@ -85,6 +85,10 @@ with connect("http://127.0.0.1:8000") as host:
     host_sid = welcome["sid"]
     check("FIND-003: код стола удлинён (12 hex)", len(room_id) == 12 and all(c in "0123456789abcdef" for c in room_id),
           room_id)
+    # дефолты проверяем до set_settings ниже: цена по умолчанию 10, режим — приоритет
+    check("дефолты партии: приоритет заходящего и цена 10",
+          room.settings["throw_mode"] == "priority" and room.settings["price"] == 10.0,
+          f'{room.settings["throw_mode"]}/{room.settings["price"]}')
     check("FIND-007: имя игрока обрезано", len(room.seats[0].name) <= security.MAX_NAME,
           f"{len(room.seats[0].name)} симв.")
     check("FIND-007: название стола обрезано", len(room.name) <= security.MAX_ROOM_NAME,

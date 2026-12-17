@@ -62,10 +62,10 @@ class DurakGame:
         num_decks: int = 1,
         num_rounds: int = 10,
         multiplier: int = 5,
-        price: float = 1.0,
+        price: float = 10.0,
         seed: int | None = None,
         break_seconds: float = BREAK_SECONDS,
-        throw_mode: str = "circle",
+        throw_mode: str = "priority",
     ) -> None:
         self.n = len(players)
         if self.n < 2:

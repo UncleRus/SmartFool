@@ -38,9 +38,9 @@ DEFAULT_SETTINGS = {
     "num_decks": 1,
     "num_rounds": 6,
     "multiplier": 5,
-    "price": 1.0,
+    "price": 10.0,
     "bot_delay": 1.5,
-    "throw_mode": "circle",
+    "throw_mode": "priority",
 }
 
 
@@ -264,7 +264,7 @@ class Room:
                 num_rounds=int(self.settings["num_rounds"]),
                 multiplier=int(self.settings["multiplier"]),
                 price=float(self.settings["price"]),
-                throw_mode=self.settings.get("throw_mode", "circle"),
+                throw_mode=self.settings.get("throw_mode", "priority"),
             )
         except GameError as exc:
             return False, str(exc)
@@ -318,7 +318,7 @@ class Room:
             num_rounds=int(self.settings["num_rounds"]),
             multiplier=int(self.settings["multiplier"]),
             price=float(self.settings["price"]),
-            throw_mode=self.settings.get("throw_mode", "circle"),
+            throw_mode=self.settings.get("throw_mode", "priority"),
             # сдачу определяет сервер: клиент, задающий seed, знал бы расклад
             seed=secrets.randbits(64),
         )
