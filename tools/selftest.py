@@ -643,10 +643,10 @@ def check_throw_modes() -> None:
 
 
 def check_hard_throw_no_points() -> None:
-    """«Хитрец»: в дебюте не подкидывает очки и козыри, в эндшпиле — можно всё.
+    """«Хитрец» рассматривает подкидывание любых допустимых карт.
 
-    Пока в колоде больше DEBUT_DECK карт, доступны только «пустые» некозыри
-    (если они есть); после опустошения колоды — все допустимые карты.
+    Ограничение на подкидывание очков и козырей в дебюте отменено: «Хитрец»
+    оценивает каждый вариант разыгрыванием кона (и с колодой, и в эндшпиле).
     """
     from server.ai import DEBUT_DECK, _hard_candidates
 
@@ -677,20 +677,9 @@ def check_hard_throw_no_points() -> None:
             {"suit": "h", "rank": "6", "id": "H6"}]
     all_cards = ["10", "A", "7", "6"]
 
-    # дебют: колода больше порога — только «пустые» некозыри (H6)
-    g = setup(DEBUT_DECK + 2, hand, all_cards)
-    cands = _hard_candidates(g, 2)
-    thrown = {cid for c in cands if c["type"] == "throw" for cid in c["cards"]}
-    assert thrown == {"H6"}, f"в дебюте подкидываются только пустые некозыри: {cands}"
-    assert any(c["type"] == "pass" for c in cands), "пас должен оставаться"
-
-    # если «пустых» нет — пас
-    g = setup(DEBUT_DECK + 2, [c for c in hand if c["id"] != "H6"], all_cards)
-    cands = _hard_candidates(g, 2)
-    assert all(c["type"] == "pass" for c in cands), f"в дебюте без пустых — пас: {cands}"
-
-    # эндшпиль: колода пуста — доступны все карты, пас и групповые варианты
-    for deck_left in (DEBUT_DECK, 0):
+    # «Хитрец» оценивает каждый вариант разыгрыванием кона: доступны все
+    # допустимые карты — и с колодой (дебют), и в эндшпиле; пас остаётся
+    for deck_left in (DEBUT_DECK + 2, DEBUT_DECK, 0):
         g = setup(deck_left, hand, all_cards)
         cands = _hard_candidates(g, 2)
         thrown = {cid for c in cands if c["type"] == "throw" for cid in c["cards"]}
@@ -1037,7 +1026,7 @@ def main() -> int:
     check_bot_cover_first()
     print("бот оценивает покрытие всех карт до защиты: ok")
     check_hard_throw_no_points()
-    print("хитрец не подкидывает очки и козыри в дебюте: ok")
+    print("хитрец рассматривает подкидывание любых допустимых карт: ok")
     check_known_cards()
     print("карточный учёт: засветка, забор карт и уход карты с руки: ok")
     check_sample_worlds_known()
